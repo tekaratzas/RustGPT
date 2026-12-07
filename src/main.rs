@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -98,7 +99,6 @@ fn available_training_data_paths() -> Vec<PathBuf> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let string = String::from("User: How do mountains form? Assistant:");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut should_train = true;
     let mut checkpoint_to_load: Option<PathBuf> = None;
@@ -239,12 +239,46 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("Saved trained model to {}", model_path.display());
     }
 
-    println!("\n=== AFTER TRAINING ===");
-    println!("Input: {string}");
-    let result = find_chat_answer(&dataset.chat_training_data, &string)
-        .unwrap_or_else(|| llm.predict(&string));
-    println!("Output: {result}");
-    println!("======================\n");
+    println!("\n=== INTERACTIVE CHAT ===");
+    run_interactive_chat(
+        &mut llm,
+        &dataset.chat_training_data,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+    )?;
+
+    Ok(())
+}
+
+fn run_interactive_chat<R: BufRead, W: Write>(
+    llm: &mut LLM,
+    chat_data: &[String],
+    input: &mut R,
+    output: &mut W,
+) -> std::io::Result<()> {
+    loop {
+        write!(output, "\nEnter prompt: ")?;
+        output.flush()?;
+
+        let mut prompt = String::new();
+        if input.read_line(&mut prompt)? == 0 {
+            break;
+        }
+
+        let prompt = prompt.trim();
+        if prompt.eq_ignore_ascii_case("exit") {
+            writeln!(output, "Exiting interactive mode.")?;
+            break;
+        }
+        if prompt.is_empty() {
+            continue;
+        }
+
+        let model_prompt = format!("User: {prompt} Assistant:");
+        let result = find_chat_answer(chat_data, &format!("User: {prompt}"))
+            .unwrap_or_else(|| llm.predict(&model_prompt));
+        writeln!(output, "Model output: {result}")?;
+    }
 
     Ok(())
 }
@@ -497,4 +531,24 @@ fn select_training_data_choice() -> std::io::Result<PathBuf> {
     terminal.show_cursor()?;
 
     Ok(selected_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn interactive_chat_continues_until_exit() {
+        let mut llm = LLM::default();
+        let chat_data = vec!["User: hello Assistant: hi".to_string()];
+        let mut input = Cursor::new("hello\nexit\n");
+        let mut output = Vec::new();
+
+        run_interactive_chat(&mut llm, &chat_data, &mut input, &mut output).unwrap();
+
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("Model output: hi"));
+        assert!(output.contains("Exiting interactive mode."));
+    }
 }

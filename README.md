@@ -146,6 +146,8 @@ Available Options
 ○ Load model: llm_model_<timestamp>
 ```
 
+Selecting a saved model loads it and enters interactive chat without running training.
+
 ## Model Checkpoints
 
 Training creates a timestamped directory in `models/`:
