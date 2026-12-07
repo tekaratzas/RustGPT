@@ -130,6 +130,22 @@ Exiting interactive mode.
 
 Prompts are automatically prefixed with `User:` in interactive mode.
 
+The executable opens a Ratatui startup screen before training or chat:
+
+- Application architecture and configuration information
+- `Pretrain / instruction-tune a new model` radio option
+- A descending list of saved split-JSON and legacy JSON models
+- Arrow keys or `j/k` to navigate
+- `Enter` to confirm
+- `Esc` or `q` to choose pretraining
+
+```text
+RustGPT / Application Information
+Available Options
+● ○ Pretrain / instruction-tune a new model
+○ Load model: llm_model_<timestamp>
+```
+
 ## Model Checkpoints
 
 Training creates a timestamped directory in `models/`:
@@ -243,6 +259,7 @@ This implementation is designed to make the following concepts inspectable:
 - `serde` / `serde_json` — JSON datasets
 - `csv` — optional CSV data loading
 - `bincode` — serialization dependency, reserved for future model persistence
+- `ratatui` / `crossterm` — terminal startup interface and keyboard navigation
 
 No deep-learning framework is required.
 

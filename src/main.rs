@@ -4,7 +4,19 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ::llm::{EMBEDDING_DIM, HIDDEN_DIM, MAX_SEQ_LEN};
+use crossterm::{
+    event::{self, Event, KeyCode},
+    execute,
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+};
 use dataset_loader::{Dataset, DatasetType};
+use ratatui::{
+    Terminal,
+    backend::CrosstermBackend,
+    layout::{Constraint, Direction, Layout},
+    style::{Color, Modifier, Style},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+};
 
 use crate::{
     embeddings::Embeddings,
@@ -24,6 +36,42 @@ mod output_projection;
 mod self_attention;
 mod transformer;
 mod vocab;
+
+enum StartupChoice {
+    Pretrain,
+    LoadModel(PathBuf),
+}
+
+fn available_model_paths() -> Vec<PathBuf> {
+    let mut models = std::fs::read_dir("models")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                || path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        })
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let timestamp_text = if path.is_dir() {
+                name.rsplit_once('_')?.1
+            } else {
+                name.rsplit_once('_')?.1.strip_suffix(".json")?
+            };
+            timestamp_text
+                .parse::<u128>()
+                .ok()
+                .map(|timestamp| (timestamp, path))
+        })
+        .collect::<Vec<(u128, PathBuf)>>();
+
+    models.sort_by(|a, b| b.0.cmp(&a.0));
+    models.into_iter().map(|(_, path)| path).collect()
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     // Mock input - test conversational format
@@ -66,16 +114,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         ],
     );
 
-    println!("\n=== MODEL INFORMATION ===");
-    let network_description = llm.network_description();
-    println!("Network architecture: {network_description}");
-    println!(
-        "Model configuration -> max_seq_len: {MAX_SEQ_LEN}, embedding_dim: {EMBEDDING_DIM}, hidden_dim: {HIDDEN_DIM}"
-    );
-
-    let total_parameters = llm.total_parameters();
-    println!("Total parameters: {total_parameters}");
-
     // Parse model loading command-line options and load existing weights before training.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut should_train = true;
@@ -94,7 +132,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         llm = LLM::load_checkpoint(&checkpoint_path).map_err(std::io::Error::other)?;
         should_train = false;
         println!("Loaded latest model from {}", checkpoint_path.display());
+    } else if args.is_empty() {
+        match select_startup_choice()? {
+            StartupChoice::Pretrain => should_train = true,
+            StartupChoice::LoadModel(checkpoint_path) => {
+                llm = LLM::load_checkpoint(&checkpoint_path).map_err(std::io::Error::other)?;
+                should_train = false;
+                println!("Loaded model from {}", checkpoint_path.display());
+            }
+        }
     }
+
+    println!("\n=== MODEL INFORMATION ===");
+    let network_description = llm.network_description();
+    println!("Network architecture: {network_description}");
+    println!(
+        "Model configuration -> max_seq_len: {MAX_SEQ_LEN}, embedding_dim: {EMBEDDING_DIM}, hidden_dim: {HIDDEN_DIM}"
+    );
+    let total_parameters = llm.total_parameters();
+    println!("Total parameters: {total_parameters}");
 
     if should_train {
         println!("\n=== PRE-TRAINING MODEL ===");
@@ -265,4 +321,103 @@ fn latest_model_path() -> Option<PathBuf> {
         })
         .max_by_key(|(timestamp, _)| *timestamp)
         .map(|(_, path)| path)
+}
+
+fn select_startup_choice() -> std::io::Result<StartupChoice> {
+    let models = available_model_paths();
+    let mut list_state = ListState::default();
+    list_state.select(Some(0));
+
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let choice = loop {
+        terminal.draw(|frame| {
+            let area = frame.area();
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(7),
+                    Constraint::Min(8),
+                    Constraint::Length(3),
+                ])
+                .split(area);
+
+            let info = format!(
+                "RustGPT - Transformer Language Model from Scratch\n\nArchitecture: Embeddings + 3 Transformer blocks + Output Projection\nAttention: 4 heads  |  Embedding: {EMBEDDING_DIM}  |  Hidden: {HIDDEN_DIM}  |  Context: {MAX_SEQ_LEN}\nTraining: Adam  |  Pre-training + Instruction tuning  |  JSON checkpoints"
+            );
+            let info_block = Paragraph::new(info)
+                .block(
+                    Block::default()
+                        .title(" RustGPT / Application Information ")
+                        .borders(Borders::ALL),
+                )
+                .style(Style::default().fg(Color::White));
+            frame.render_widget(info_block, chunks[0]);
+
+            let mut items = vec![ListItem::new("○  Pretrain / instruction-tune a new model")];
+            for model in &models {
+                let name = model
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("unknown model");
+                items.push(ListItem::new(format!("○  Load model: {name}")));
+            }
+
+            let model_count = models.len();
+            let list = List::new(items)
+                .block(
+                    Block::default()
+                        .title(format!(" Available Options ({model_count} saved models) "))
+                        .borders(Borders::ALL),
+                )
+                .highlight_style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .highlight_symbol("● ");
+            frame.render_stateful_widget(list, chunks[1], &mut list_state);
+
+            let footer = Paragraph::new("↑/↓ or j/k: Move  |  Enter: Confirm  |  Esc/q: Pretrain")
+                .block(Block::default().title(" Controls ").borders(Borders::ALL))
+                .style(Style::default().fg(Color::Yellow));
+            frame.render_widget(footer, chunks[2]);
+        })?;
+
+        if event::poll(std::time::Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+        {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    list_state.select(Some(selected.saturating_sub(1)));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    let last = models.len();
+                    list_state.select(Some((selected + 1).min(last)));
+                }
+                KeyCode::Enter => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    break if selected == 0 {
+                        StartupChoice::Pretrain
+                    } else {
+                        StartupChoice::LoadModel(models[selected - 1].clone())
+                    };
+                }
+                KeyCode::Esc | KeyCode::Char('q') => break StartupChoice::Pretrain,
+                _ => {}
+            }
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    Ok(choice)
 }
