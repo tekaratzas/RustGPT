@@ -242,18 +242,23 @@ fn timestamped_model_path() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or(0);
-    PathBuf::from(format!("models/llm_model_{timestamp}.json"))
+    PathBuf::from(format!("models/llm_model_{timestamp}"))
 }
 
 fn latest_model_path() -> Option<PathBuf> {
     let entries = std::fs::read_dir("models").ok()?;
     entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("json"))
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?;
-            let timestamp = name.rsplit_once('_')?.1.strip_suffix(".json")?;
-            timestamp
+            let timestamp_text = if path.is_dir() {
+                name.rsplit_once('_')?.1
+            } else if path.extension().and_then(|extension| extension.to_str()) == Some("json") {
+                name.rsplit_once('_')?.1.strip_suffix(".json")?
+            } else {
+                return None;
+            };
+            timestamp_text
                 .parse::<u128>()
                 .ok()
                 .map(|timestamp| (timestamp, path.clone()))

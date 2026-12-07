@@ -232,7 +232,7 @@ fn test_llm_beam_search() {
 #[test]
 fn test_llm_checkpoint_round_trip() {
     let llm = LLM::default();
-    let path = std::env::temp_dir().join(format!("rustgpt_checkpoint_{}.json", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rustgpt_checkpoint_{}", std::process::id()));
 
     llm.save_checkpoint(&path).expect("save checkpoint");
     let loaded = LLM::load_checkpoint(&path).expect("load checkpoint");
@@ -241,5 +241,11 @@ fn test_llm_checkpoint_round_trip() {
     assert_eq!(loaded.network.len(), llm.network.len());
     assert_eq!(loaded.total_parameters(), llm.total_parameters());
 
-    let _ = std::fs::remove_file(path);
+    assert!(path.join("manifest.json").is_file());
+    assert!(path.join("vocabulary.json").is_file());
+    assert!(path.join("embeddings.json").is_file());
+    assert!(path.join("transformers.json").is_file());
+    assert!(path.join("output_projection.json").is_file());
+
+    let _ = std::fs::remove_dir_all(path);
 }

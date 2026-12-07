@@ -12,8 +12,8 @@ pub mod vocab;
 pub use dataset_loader::{Dataset, DatasetType, split_texts};
 pub use embeddings::Embeddings;
 pub use llm::{
-    GenerationConfig, LLM, Layer, LearningRateSchedule, ModelCheckpoint, TrainingConfig,
-    TrainingMetrics, WeightMatrix,
+    GenerationConfig, LLM, Layer, LearningRateSchedule, ModelCheckpoint, ModelManifest,
+    TrainingConfig, TrainingMetrics, TransformersCheckpoint, VocabularyCheckpoint, WeightMatrix,
 };
 pub use vocab::Vocab;
 

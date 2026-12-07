@@ -132,11 +132,18 @@ Prompts are automatically prefixed with `User:` in interactive mode.
 
 ## Model Checkpoints
 
-Training creates a timestamped JSON checkpoint in `models/`:
+Training creates a timestamped directory in `models/`:
 
 ```text
-models/llm_model_<unix-milliseconds>.json
+models/llm_model_<unix-milliseconds>/
+├── manifest.json
+├── vocabulary.json
+├── embeddings.json
+├── transformers.json
+└── output_projection.json
 ```
+
+All checkpoint weights and configuration are stored as pretty-printed JSON for easy inspection.
 
 Reload the newest saved model:
 
@@ -147,10 +154,10 @@ cargo run -- --load-latest
 Reload a specific checkpoint:
 
 ```bash
-cargo run -- --load models/llm_model_<unix-milliseconds>.json
+cargo run -- --load models/llm_model_<unix-milliseconds>
 ```
 
-Loading skips training and enters interactive mode.
+Loading supports both new checkpoint directories and older single `.json` files.
 
 ## Training Details
 

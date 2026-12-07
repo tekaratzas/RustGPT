@@ -783,28 +783,120 @@ impl LLM {
     }
 
     pub fn save_checkpoint(&self, path: &std::path::Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("Failed to create model directory: {error}"))?;
+        let checkpoint = self.export_checkpoint()?;
+
+        let is_json_file = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+
+        if is_json_file {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("Failed to create model directory: {error}"))?;
+            }
+            let json = serde_json::to_vec_pretty(&checkpoint)
+                .map_err(|error| format!("Failed to serialize model: {error}"))?;
+            return std::fs::write(path, json)
+                .map_err(|error| format!("Failed to save model: {error}"));
         }
 
-        let json = serde_json::to_vec_pretty(&self.export_checkpoint()?)
-            .map_err(|error| format!("Failed to serialize model: {error}"))?;
-        std::fs::write(path, json).map_err(|error| format!("Failed to save model: {error}"))
+        std::fs::create_dir_all(path)
+            .map_err(|error| format!("Failed to create model directory: {error}"))?;
+
+        let manifest = ModelManifest {
+            format_version: 2,
+            vocab_size: checkpoint.vocab_words.len(),
+            embedding_dim: checkpoint.embedding_dim,
+            hidden_dim: checkpoint.hidden_dim,
+            max_seq_len: checkpoint.max_seq_len,
+            num_heads: checkpoint.num_heads,
+            transformer_count: checkpoint.transformers.len(),
+        };
+        let vocabulary = VocabularyCheckpoint {
+            words: checkpoint.vocab_words.clone(),
+        };
+        let transformers = TransformersCheckpoint {
+            transformers: checkpoint.transformers.clone(),
+        };
+
+        let manifest_json = serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| format!("Failed to serialize manifest.json: {error}"))?;
+        let vocabulary_json = serde_json::to_vec_pretty(&vocabulary)
+            .map_err(|error| format!("Failed to serialize vocabulary.json: {error}"))?;
+        let embeddings_json = serde_json::to_vec_pretty(&checkpoint.embeddings)
+            .map_err(|error| format!("Failed to serialize embeddings.json: {error}"))?;
+        let transformers_json = serde_json::to_vec_pretty(&transformers)
+            .map_err(|error| format!("Failed to serialize transformers.json: {error}"))?;
+        let output_json = serde_json::to_vec_pretty(&checkpoint.output_projection)
+            .map_err(|error| format!("Failed to serialize output_projection.json: {error}"))?;
+
+        std::fs::write(path.join("manifest.json"), manifest_json)
+            .map_err(|error| format!("Failed to save manifest.json: {error}"))?;
+        std::fs::write(path.join("vocabulary.json"), vocabulary_json)
+            .map_err(|error| format!("Failed to save vocabulary.json: {error}"))?;
+        std::fs::write(path.join("embeddings.json"), embeddings_json)
+            .map_err(|error| format!("Failed to save embeddings.json: {error}"))?;
+        std::fs::write(path.join("transformers.json"), transformers_json)
+            .map_err(|error| format!("Failed to save transformers.json: {error}"))?;
+        std::fs::write(path.join("output_projection.json"), output_json)
+            .map_err(|error| format!("Failed to save output_projection.json: {error}"))
     }
 
     pub fn load_checkpoint(path: &std::path::Path) -> Result<Self, String> {
-        let json = std::fs::read(path)
-            .map_err(|error| format!("Failed to read model checkpoint: {error}"))?;
-        let checkpoint: ModelCheckpoint = serde_json::from_slice(&json)
-            .map_err(|error| format!("Failed to parse model checkpoint: {error}"))?;
+        let checkpoint = if path.is_dir() || path.join("manifest.json").is_file() {
+            let read_json = |name: &str| -> Result<Vec<u8>, String> {
+                std::fs::read(path.join(name))
+                    .map_err(|error| format!("Failed to read {name}: {error}"))
+            };
 
-        if checkpoint.format_version != 1 {
-            return Err(format!(
-                "Unsupported checkpoint format {}",
-                checkpoint.format_version
-            ));
-        }
+            let manifest: ModelManifest = serde_json::from_slice(&read_json("manifest.json")?)
+                .map_err(|error| format!("Failed to parse manifest.json: {error}"))?;
+            if manifest.format_version != 2 {
+                return Err(format!(
+                    "Unsupported split checkpoint format {}",
+                    manifest.format_version
+                ));
+            }
+
+            let vocabulary: VocabularyCheckpoint =
+                serde_json::from_slice(&read_json("vocabulary.json")?)
+                    .map_err(|error| format!("Failed to parse vocabulary.json: {error}"))?;
+            let embeddings: EmbeddingCheckpoint =
+                serde_json::from_slice(&read_json("embeddings.json")?)
+                    .map_err(|error| format!("Failed to parse embeddings.json: {error}"))?;
+            let transformers: TransformersCheckpoint =
+                serde_json::from_slice(&read_json("transformers.json")?)
+                    .map_err(|error| format!("Failed to parse transformers.json: {error}"))?;
+            let output_projection: OutputProjectionCheckpoint =
+                serde_json::from_slice(&read_json("output_projection.json")?)
+                    .map_err(|error| format!("Failed to parse output_projection.json: {error}"))?;
+
+            ModelCheckpoint {
+                format_version: 1,
+                vocab_words: vocabulary.words,
+                embedding_dim: manifest.embedding_dim,
+                hidden_dim: manifest.hidden_dim,
+                max_seq_len: manifest.max_seq_len,
+                num_heads: manifest.num_heads,
+                embeddings,
+                transformers: transformers.transformers,
+                output_projection,
+            }
+        } else {
+            let json = std::fs::read(path)
+                .map_err(|error| format!("Failed to read model checkpoint: {error}"))?;
+            let checkpoint: ModelCheckpoint = serde_json::from_slice(&json)
+                .map_err(|error| format!("Failed to parse model checkpoint: {error}"))?;
+
+            if checkpoint.format_version != 1 {
+                return Err(format!(
+                    "Unsupported checkpoint format {}",
+                    checkpoint.format_version
+                ));
+            }
+            checkpoint
+        };
 
         let vocab_words_refs: Vec<&str> = checkpoint
             .vocab_words
@@ -993,6 +1085,27 @@ pub enum LayerCheckpoint {
     Embeddings(EmbeddingCheckpoint),
     Transformer(TransformerCheckpoint),
     OutputProjection(OutputProjectionCheckpoint),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelManifest {
+    pub format_version: u32,
+    pub vocab_size: usize,
+    pub embedding_dim: usize,
+    pub hidden_dim: usize,
+    pub max_seq_len: usize,
+    pub num_heads: usize,
+    pub transformer_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VocabularyCheckpoint {
+    pub words: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransformersCheckpoint {
+    pub transformers: Vec<TransformerCheckpoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
