@@ -5,8 +5,8 @@ use llm::{Dataset, DatasetType};
 #[test]
 fn test_dataset_new_json() {
     let dataset = Dataset::new(
-        "data/pretraining_data.json".to_string(),
-        "data/chat_training_data.json".to_string(),
+        "data/training-data/data_1/pretraining_data.json".to_string(),
+        "data/training-data/data_1/chat_training_data.json".to_string(),
         DatasetType::JSON,
     )
     .unwrap();

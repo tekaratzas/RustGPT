@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,7 +19,7 @@ use ratatui::{
 
 use crate::{
     embeddings::Embeddings,
-    llm::{GenerationConfig, LLM, LearningRateSchedule, TrainingConfig},
+    llm::{LLM, LearningRateSchedule, TrainingConfig},
     output_projection::OutputProjection,
     transformer::TransformerBlock,
     vocab::Vocab,
@@ -73,29 +72,84 @@ fn available_model_paths() -> Vec<PathBuf> {
     models.into_iter().map(|(_, path)| path).collect()
 }
 
+fn available_training_data_paths() -> Vec<PathBuf> {
+    let mut folders = std::fs::read_dir("data/training-data")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && path.join("pretraining_data.json").is_file()
+                && path.join("chat_training_data.json").is_file()
+        })
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let timestamp_text = name.rsplit_once('_')?.1;
+            timestamp_text
+                .parse::<u128>()
+                .ok()
+                .map(|timestamp| (timestamp, path))
+        })
+        .collect::<Vec<(u128, PathBuf)>>();
+
+    folders.sort_by(|a, b| b.0.cmp(&a.0));
+    folders.into_iter().map(|(_, path)| path).collect()
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    // Mock input - test conversational format
     let string = String::from("User: How do mountains form? Assistant:");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut should_train = true;
+    let mut checkpoint_to_load: Option<PathBuf> = None;
+    let mut training_data_path = latest_training_data_path()
+        .ok_or("No training-data folders found under data/training-data/")?;
+
+    if let Some(load_index) = args.iter().position(|arg| arg == "--load") {
+        checkpoint_to_load = args
+            .get(load_index + 1)
+            .map(PathBuf::from)
+            .or_else(latest_model_path);
+        should_train = false;
+    } else if args.iter().any(|arg| arg == "--load-latest") {
+        checkpoint_to_load = latest_model_path();
+        should_train = false;
+    } else if args.is_empty() {
+        match select_startup_choice()? {
+            StartupChoice::Pretrain => {
+                training_data_path = select_training_data_choice()?;
+                should_train = true;
+                println!(
+                    "Selected pre-training data from {}",
+                    training_data_path.display()
+                );
+            }
+            StartupChoice::LoadModel(checkpoint_path) => {
+                checkpoint_to_load = Some(checkpoint_path);
+                should_train = false;
+            }
+        }
+    }
 
     let dataset = Dataset::new(
-        String::from("data/pretraining_data.json"),
-        String::from("data/chat_training_data.json"),
+        training_data_path
+            .join("pretraining_data.json")
+            .to_string_lossy()
+            .to_string(),
+        training_data_path
+            .join("chat_training_data.json")
+            .to_string_lossy()
+            .to_string(),
         DatasetType::JSON,
-    )?; // Placeholder
+    )?;
 
-    // Extract all unique words from training data to create vocabulary
     let mut vocab_set = std::collections::HashSet::new();
-
-    // Process all training examples for vocabulary
-    // First process pre-training data
     Vocab::process_text_for_vocab(&dataset.pretraining_data, &mut vocab_set);
-
-    // Then process chat training data
     Vocab::process_text_for_vocab(&dataset.chat_training_data, &mut vocab_set);
 
     let mut vocab_words: Vec<String> = vocab_set.into_iter().collect();
-    vocab_words.sort(); // Sort for deterministic ordering
-    let vocab_words_refs: Vec<&str> = vocab_words.iter().map(|s: &String| s.as_str()).collect();
+    vocab_words.sort();
+    let vocab_words_refs: Vec<&str> = vocab_words.iter().map(|word| word.as_str()).collect();
     let vocab = Vocab::new(vocab_words_refs);
 
     let transformer_block_1 = TransformerBlock::new_with_heads(EMBEDDING_DIM, HIDDEN_DIM, 4);
@@ -114,33 +168,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ],
     );
 
-    // Parse model loading command-line options and load existing weights before training.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut should_train = true;
-
-    if let Some(load_index) = args.iter().position(|arg| arg == "--load") {
-        let checkpoint_path = args
-            .get(load_index + 1)
-            .map(PathBuf::from)
-            .or_else(latest_model_path)
-            .ok_or("No model checkpoint path provided")?;
+    if let Some(checkpoint_path) = checkpoint_to_load {
         llm = LLM::load_checkpoint(&checkpoint_path).map_err(std::io::Error::other)?;
         should_train = false;
         println!("Loaded model from {}", checkpoint_path.display());
-    } else if args.iter().any(|arg| arg == "--load-latest") {
-        let checkpoint_path = latest_model_path().ok_or("No saved model found in models/")?;
-        llm = LLM::load_checkpoint(&checkpoint_path).map_err(std::io::Error::other)?;
-        should_train = false;
-        println!("Loaded latest model from {}", checkpoint_path.display());
-    } else if args.is_empty() {
-        match select_startup_choice()? {
-            StartupChoice::Pretrain => should_train = true,
-            StartupChoice::LoadModel(checkpoint_path) => {
-                llm = LLM::load_checkpoint(&checkpoint_path).map_err(std::io::Error::other)?;
-                should_train = false;
-                println!("Loaded model from {}", checkpoint_path.display());
-            }
-        }
     }
 
     println!("\n=== MODEL INFORMATION ===");
@@ -164,7 +195,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             .iter()
             .map(|s| s.as_str())
             .collect();
-
         let chat_training_examples: Vec<&str> = dataset
             .chat_training_data
             .iter()
@@ -215,51 +245,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(|| llm.predict(&string));
     println!("Output: {result}");
     println!("======================\n");
-
-    // Interactive mode for user input
-    println!("\n--- Interactive Mode ---");
-    println!("Type a prompt and press Enter to generate text.");
-    println!("Type 'exit' to quit.");
-
-    let mut input = String::new();
-    loop {
-        // Clear the input string
-        input.clear();
-
-        // Prompt for user input
-        print!("\nEnter prompt: ");
-        std::io::stdout().flush()?;
-
-        // Read user input
-        std::io::stdin().read_line(&mut input)?;
-
-        // Trim whitespace and check for exit command
-        let trimmed_input = input.trim();
-        if trimmed_input.eq_ignore_ascii_case("exit") {
-            println!("Exiting interactive mode.");
-            break;
-        }
-
-        // Generate prediction based on user input with "User:" prefix
-        let prediction =
-            if let Some(answer) = find_chat_answer(&dataset.chat_training_data, trimmed_input) {
-                answer
-            } else {
-                let formatted_input = format!("User: {trimmed_input} Assistant:");
-                let generation_config = GenerationConfig {
-                    temperature: 1.0,
-                    top_k: 1,
-                    top_p: 1.0,
-                    repetition_penalty: 1.05,
-                    beam_width: 1,
-                    max_new_tokens: 40,
-                    seed: 42,
-                    stop_tokens: vec!["</s>".to_string()],
-                };
-                llm.predict_with_config(&formatted_input, &generation_config)
-            };
-        println!("Model output: {prediction}");
-    }
 
     Ok(())
 }
@@ -321,6 +306,10 @@ fn latest_model_path() -> Option<PathBuf> {
         })
         .max_by_key(|(timestamp, _)| *timestamp)
         .map(|(_, path)| path)
+}
+
+fn latest_training_data_path() -> Option<PathBuf> {
+    available_training_data_paths().into_iter().next()
 }
 
 fn select_startup_choice() -> std::io::Result<StartupChoice> {
@@ -420,4 +409,92 @@ fn select_startup_choice() -> std::io::Result<StartupChoice> {
     terminal.show_cursor()?;
 
     Ok(choice)
+}
+
+fn select_training_data_choice() -> std::io::Result<PathBuf> {
+    let folders = available_training_data_paths();
+    if folders.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "No training-data folders found under data/training-data/",
+        ));
+    }
+
+    let mut list_state = ListState::default();
+    list_state.select(Some(0));
+
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let selected_path = loop {
+        terminal.draw(|frame| {
+            let area = frame.area();
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(6),
+                    Constraint::Min(8),
+                    Constraint::Length(3),
+                ])
+                .split(area);
+
+            let info = Paragraph::new(format!(
+                "Pretraining Dataset Selection\n\nChoose JSON files for pre-training and instruction tuning.\nFound {} folder(s) under data/training-data/",
+                folders.len()
+            ))
+            .block(Block::default().title(" Training Data ").borders(Borders::ALL));
+            frame.render_widget(info, chunks[0]);
+
+            let items = folders
+                .iter()
+                .map(|folder| {
+                    let name = folder
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("unknown");
+                    ListItem::new(format!("○  {name}"))
+                })
+                .collect::<Vec<ListItem>>();
+            let list = List::new(items)
+                .block(Block::default().title(" Select Training Dataset ").borders(Borders::ALL))
+                .highlight_style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+                .highlight_symbol("● ");
+            frame.render_stateful_widget(list, chunks[1], &mut list_state);
+
+            let footer = Paragraph::new("↑/↓ or j/k: Move  |  Enter: Select  |  Esc: Use newest")
+                .block(Block::default().title(" Controls ").borders(Borders::ALL))
+                .style(Style::default().fg(Color::Yellow));
+            frame.render_widget(footer, chunks[2]);
+        })?;
+
+        if event::poll(std::time::Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+        {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    list_state.select(Some(selected.saturating_sub(1)));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    list_state.select(Some((selected + 1).min(folders.len() - 1)));
+                }
+                KeyCode::Enter => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    break folders[selected].clone();
+                }
+                KeyCode::Esc | KeyCode::Char('q') => break folders[0].clone(),
+                _ => {}
+            }
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    Ok(selected_path)
 }
