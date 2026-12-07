@@ -1,7 +1,10 @@
 use ndarray::{Array2, Axis};
 use rand_distr::{Distribution, Normal};
 
-use crate::{adam::Adam, llm::Layer};
+use crate::{
+    adam::Adam,
+    llm::{Layer, LayerCheckpoint, OutputProjectionCheckpoint, WeightMatrix},
+};
 
 pub struct OutputProjection {
     pub w_out: Array2<f32>, // Weight matrix
@@ -24,6 +27,22 @@ impl OutputProjection {
             optimizer: Adam::new((embedding_dim, vocab_size)),
             cached_input: None,
         }
+    }
+
+    pub fn export_checkpoint(&self) -> OutputProjectionCheckpoint {
+        OutputProjectionCheckpoint {
+            w_out: WeightMatrix::from_ndarray(&self.w_out),
+            b_out: WeightMatrix::from_ndarray(&self.b_out),
+        }
+    }
+
+    pub fn restore_checkpoint(
+        &mut self,
+        checkpoint: &OutputProjectionCheckpoint,
+    ) -> Result<(), String> {
+        self.w_out = checkpoint.w_out.to_ndarray()?;
+        self.b_out = checkpoint.b_out.to_ndarray()?;
+        Ok(())
     }
 }
 
@@ -61,5 +80,16 @@ impl Layer for OutputProjection {
 
     fn set_weight_decay(&mut self, weight_decay: f32) {
         self.optimizer.set_weight_decay(weight_decay);
+    }
+
+    fn export_checkpoint(&self) -> Result<LayerCheckpoint, String> {
+        Ok(LayerCheckpoint::OutputProjection(self.export_checkpoint()))
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &LayerCheckpoint) -> Result<(), String> {
+        match checkpoint {
+            LayerCheckpoint::OutputProjection(checkpoint) => self.restore_checkpoint(checkpoint),
+            _ => Err("Invalid output projection checkpoint".to_string()),
+        }
     }
 }

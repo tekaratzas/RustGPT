@@ -130,6 +130,28 @@ Exiting interactive mode.
 
 Prompts are automatically prefixed with `User:` in interactive mode.
 
+## Model Checkpoints
+
+Training creates a timestamped JSON checkpoint in `models/`:
+
+```text
+models/llm_model_<unix-milliseconds>.json
+```
+
+Reload the newest saved model:
+
+```bash
+cargo run -- --load-latest
+```
+
+Reload a specific checkpoint:
+
+```bash
+cargo run -- --load models/llm_model_<unix-milliseconds>.json
+```
+
+Loading skips training and enters interactive mode.
+
 ## Training Details
 
 ### Training Configuration

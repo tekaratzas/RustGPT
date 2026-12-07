@@ -1,7 +1,10 @@
 use ndarray::Array2;
 
 use crate::{
-    feed_forward::FeedForward, layer_norm::LayerNorm, llm::Layer, self_attention::SelfAttention,
+    feed_forward::FeedForward,
+    layer_norm::LayerNorm,
+    llm::{Layer, LayerCheckpoint, TransformerCheckpoint},
+    self_attention::SelfAttention,
 };
 pub struct TransformerBlock {
     attention: SelfAttention,
@@ -27,6 +30,24 @@ impl TransformerBlock {
             norm1: LayerNorm::new(embedding_dim),
             norm2: LayerNorm::new(embedding_dim),
         }
+    }
+
+    pub fn export_checkpoint(&self) -> TransformerCheckpoint {
+        TransformerCheckpoint {
+            attention: self.attention.export_checkpoint(),
+            feed_forward: self.feed_forward.export_checkpoint(),
+            norm1: self.norm1.export_checkpoint(),
+            norm2: self.norm2.export_checkpoint(),
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, checkpoint: &TransformerCheckpoint) -> Result<(), String> {
+        self.attention.restore_checkpoint(&checkpoint.attention)?;
+        self.feed_forward
+            .restore_checkpoint(&checkpoint.feed_forward)?;
+        self.norm1.restore_checkpoint(&checkpoint.norm1)?;
+        self.norm2.restore_checkpoint(&checkpoint.norm2)?;
+        Ok(())
     }
 }
 
@@ -69,5 +90,16 @@ impl Layer for TransformerBlock {
         self.feed_forward.set_weight_decay(weight_decay);
         self.norm1.set_weight_decay(weight_decay);
         self.norm2.set_weight_decay(weight_decay);
+    }
+
+    fn export_checkpoint(&self) -> Result<LayerCheckpoint, String> {
+        Ok(LayerCheckpoint::Transformer(self.export_checkpoint()))
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &LayerCheckpoint) -> Result<(), String> {
+        match checkpoint {
+            LayerCheckpoint::Transformer(checkpoint) => self.restore_checkpoint(checkpoint),
+            _ => Err("Invalid transformer checkpoint".to_string()),
+        }
     }
 }

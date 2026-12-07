@@ -228,3 +228,18 @@ fn test_llm_beam_search() {
     let result = llm.predict_with_config("hello world", &config);
     assert!(!result.is_empty());
 }
+
+#[test]
+fn test_llm_checkpoint_round_trip() {
+    let llm = LLM::default();
+    let path = std::env::temp_dir().join(format!("rustgpt_checkpoint_{}.json", std::process::id()));
+
+    llm.save_checkpoint(&path).expect("save checkpoint");
+    let loaded = LLM::load_checkpoint(&path).expect("load checkpoint");
+
+    assert_eq!(loaded.vocab.words, llm.vocab.words);
+    assert_eq!(loaded.network.len(), llm.network.len());
+    assert_eq!(loaded.total_parameters(), llm.total_parameters());
+
+    let _ = std::fs::remove_file(path);
+}

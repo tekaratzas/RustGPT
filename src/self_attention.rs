@@ -3,7 +3,11 @@ use std::f32;
 use ndarray::{Array2, Axis, concatenate, s};
 use rand_distr::{Distribution, Normal};
 
-use crate::{EMBEDDING_DIM, adam::Adam, llm::Layer};
+use crate::{
+    EMBEDDING_DIM,
+    adam::Adam,
+    llm::{AttentionCheckpoint, Layer, WeightMatrix},
+};
 
 pub struct SelfAttention {
     #[allow(dead_code)]
@@ -122,6 +126,27 @@ impl SelfAttention {
         }
 
         grad_input
+    }
+
+    pub fn export_checkpoint(&self) -> AttentionCheckpoint {
+        AttentionCheckpoint {
+            num_heads: self.num_heads,
+            w_q: WeightMatrix::from_ndarray(&self.w_q),
+            w_k: WeightMatrix::from_ndarray(&self.w_k),
+            w_v: WeightMatrix::from_ndarray(&self.w_v),
+            w_o: WeightMatrix::from_ndarray(&self.w_o),
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, checkpoint: &AttentionCheckpoint) -> Result<(), String> {
+        if checkpoint.num_heads != self.num_heads {
+            return Err("Attention head count mismatch".to_string());
+        }
+        self.w_q = checkpoint.w_q.to_ndarray()?;
+        self.w_k = checkpoint.w_k.to_ndarray()?;
+        self.w_v = checkpoint.w_v.to_ndarray()?;
+        self.w_o = checkpoint.w_o.to_ndarray()?;
+        Ok(())
     }
 }
 

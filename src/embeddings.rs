@@ -1,7 +1,12 @@
 use ndarray::{Array2, s};
 use rand_distr::{Distribution, Normal};
 
-use crate::{EMBEDDING_DIM, MAX_SEQ_LEN, adam::Adam, llm::Layer, vocab::Vocab};
+use crate::{
+    EMBEDDING_DIM, MAX_SEQ_LEN,
+    adam::Adam,
+    llm::{EmbeddingCheckpoint, Layer, LayerCheckpoint, WeightMatrix},
+    vocab::Vocab,
+};
 
 pub struct Embeddings {
     pub token_embeddings: Array2<f32>,
@@ -77,6 +82,19 @@ impl Embeddings {
             Self::get_positional_embeddings(&self.positional_embeddings, token_ids.len());
         token_embeds + position_embeds // Element-wise sum
     }
+
+    pub fn export_checkpoint(&self) -> EmbeddingCheckpoint {
+        EmbeddingCheckpoint {
+            token_embeddings: WeightMatrix::from_ndarray(&self.token_embeddings),
+            positional_embeddings: WeightMatrix::from_ndarray(&self.positional_embeddings),
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, checkpoint: &EmbeddingCheckpoint) -> Result<(), String> {
+        self.token_embeddings = checkpoint.token_embeddings.to_ndarray()?;
+        self.positional_embeddings = checkpoint.positional_embeddings.to_ndarray()?;
+        Ok(())
+    }
 }
 
 impl Layer for Embeddings {
@@ -131,5 +149,16 @@ impl Layer for Embeddings {
     fn set_weight_decay(&mut self, weight_decay: f32) {
         self.token_optimizer.set_weight_decay(weight_decay);
         self.positional_optimizer.set_weight_decay(weight_decay);
+    }
+
+    fn export_checkpoint(&self) -> Result<LayerCheckpoint, String> {
+        Ok(LayerCheckpoint::Embeddings(self.export_checkpoint()))
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &LayerCheckpoint) -> Result<(), String> {
+        match checkpoint {
+            LayerCheckpoint::Embeddings(checkpoint) => self.restore_checkpoint(checkpoint),
+            _ => Err("Invalid embedding checkpoint".to_string()),
+        }
     }
 }

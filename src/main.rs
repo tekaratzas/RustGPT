@@ -1,5 +1,7 @@
 use std::error::Error;
 use std::io::Write;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ::llm::{EMBEDDING_DIM, HIDDEN_DIM, MAX_SEQ_LEN};
 use dataset_loader::{Dataset, DatasetType};
@@ -74,60 +76,82 @@ fn main() -> Result<(), Box<dyn Error>> {
     let total_parameters = llm.total_parameters();
     println!("Total parameters: {total_parameters}");
 
-    println!("\n=== BEFORE TRAINING ===");
-    println!("Input: {string}");
-    let before = llm.predict(&string);
-    println!("Output: {before}");
+    // Parse model loading command-line options and load existing weights before training.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut should_train = true;
 
-    println!("\n=== PRE-TRAINING MODEL ===");
-    let pretraining_count = dataset.pretraining_data.len();
-    println!(
-        "Pre-training on {pretraining_count} examples for 100 epochs with learning rate 0.0005"
-    );
+    if let Some(load_index) = args.iter().position(|arg| arg == "--load") {
+        let checkpoint_path = args
+            .get(load_index + 1)
+            .map(PathBuf::from)
+            .or_else(latest_model_path)
+            .ok_or("No model checkpoint path provided")?;
+        llm = LLM::load_checkpoint(&checkpoint_path).map_err(std::io::Error::other)?;
+        should_train = false;
+        println!("Loaded model from {}", checkpoint_path.display());
+    } else if args.iter().any(|arg| arg == "--load-latest") {
+        let checkpoint_path = latest_model_path().ok_or("No saved model found in models/")?;
+        llm = LLM::load_checkpoint(&checkpoint_path).map_err(std::io::Error::other)?;
+        should_train = false;
+        println!("Loaded latest model from {}", checkpoint_path.display());
+    }
 
-    let pretraining_examples: Vec<&str> = dataset
-        .pretraining_data
-        .iter()
-        .map(|s| s.as_str())
-        .collect();
+    if should_train {
+        println!("\n=== PRE-TRAINING MODEL ===");
+        let pretraining_count = dataset.pretraining_data.len();
+        println!(
+            "Pre-training on {pretraining_count} examples for 100 epochs with learning rate 0.0005"
+        );
 
-    let chat_training_examples: Vec<&str> = dataset
-        .chat_training_data
-        .iter()
-        .map(|s| s.as_str())
-        .collect();
+        let pretraining_examples: Vec<&str> = dataset
+            .pretraining_data
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
 
-    let pretraining_config = TrainingConfig {
-        epochs: 100,
-        learning_rate: 0.0005,
-        batch_size: 8,
-        validation_fraction: 0.1,
-        patience: 10,
-        lr_schedule: LearningRateSchedule::CosineDecay,
-        seed: 42,
-        weight_decay: 0.0001,
-        max_grad_norm: 5.0,
-    };
-    let _ = llm.train_with_config(pretraining_examples, &pretraining_config);
+        let chat_training_examples: Vec<&str> = dataset
+            .chat_training_data
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
 
-    println!("\n=== INSTRUCTION TUNING ===");
-    let chat_training_count = dataset.chat_training_data.len();
-    println!(
-        "Instruction tuning on {chat_training_count} examples for 100 epochs with learning rate 0.0001"
-    );
+        let pretraining_config = TrainingConfig {
+            epochs: 100,
+            learning_rate: 0.0005,
+            batch_size: 8,
+            validation_fraction: 0.1,
+            patience: 10,
+            lr_schedule: LearningRateSchedule::CosineDecay,
+            seed: 42,
+            weight_decay: 0.0001,
+            max_grad_norm: 5.0,
+        };
+        let _ = llm.train_with_config(pretraining_examples, &pretraining_config);
 
-    let instruction_config = TrainingConfig {
-        epochs: 100,
-        learning_rate: 0.0001,
-        batch_size: 8,
-        validation_fraction: 0.1,
-        patience: 10,
-        lr_schedule: LearningRateSchedule::CosineDecay,
-        seed: 84,
-        weight_decay: 0.0001,
-        max_grad_norm: 5.0,
-    };
-    let _ = llm.train_with_config(chat_training_examples, &instruction_config);
+        println!("\n=== INSTRUCTION TUNING ===");
+        let chat_training_count = dataset.chat_training_data.len();
+        println!(
+            "Instruction tuning on {chat_training_count} examples for 100 epochs with learning rate 0.0001"
+        );
+
+        let instruction_config = TrainingConfig {
+            epochs: 100,
+            learning_rate: 0.0001,
+            batch_size: 8,
+            validation_fraction: 0.1,
+            patience: 10,
+            lr_schedule: LearningRateSchedule::CosineDecay,
+            seed: 84,
+            weight_decay: 0.0001,
+            max_grad_norm: 5.0,
+        };
+        let _ = llm.train_with_config(chat_training_examples, &instruction_config);
+
+        let model_path = timestamped_model_path();
+        llm.save_checkpoint(&model_path)
+            .map_err(std::io::Error::other)?;
+        println!("Saved trained model to {}", model_path.display());
+    }
 
     println!("\n=== AFTER TRAINING ===");
     println!("Input: {string}");
@@ -211,4 +235,29 @@ fn find_chat_answer(examples: &[String], prompt: &str) -> Option<String> {
     }
 
     None
+}
+
+fn timestamped_model_path() -> PathBuf {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    PathBuf::from(format!("models/llm_model_{timestamp}.json"))
+}
+
+fn latest_model_path() -> Option<PathBuf> {
+    let entries = std::fs::read_dir("models").ok()?;
+    entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("json"))
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let timestamp = name.rsplit_once('_')?.1.strip_suffix(".json")?;
+            timestamp
+                .parse::<u128>()
+                .ok()
+                .map(|timestamp| (timestamp, path.clone()))
+        })
+        .max_by_key(|(timestamp, _)| *timestamp)
+        .map(|(_, path)| path)
 }

@@ -3,6 +3,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     EMBEDDING_DIM, Embeddings, HIDDEN_DIM, MAX_SEQ_LEN, Vocab, output_projection::OutputProjection,
@@ -18,6 +19,21 @@ pub trait Layer {
     fn parameters(&self) -> usize;
 
     fn set_weight_decay(&mut self, _weight_decay: f32) {}
+
+    fn export_checkpoint(&self) -> Result<LayerCheckpoint, String> {
+        Err(format!(
+            "Checkpoint export unsupported by {}",
+            self.layer_type()
+        ))
+    }
+
+    #[allow(dead_code)]
+    fn restore_checkpoint(&mut self, _checkpoint: &LayerCheckpoint) -> Result<(), String> {
+        Err(format!(
+            "Checkpoint restore unsupported by {}",
+            self.layer_type()
+        ))
+    }
 }
 
 #[allow(clippy::upper_case_acronyms)]
@@ -733,6 +749,91 @@ impl LLM {
 
         best_beam.unwrap_or_default()
     }
+
+    pub fn export_checkpoint(&self) -> Result<ModelCheckpoint, String> {
+        let mut embeddings = None;
+        let mut transformers = Vec::new();
+        let mut output_projection = None;
+
+        for layer in &self.network {
+            match layer.export_checkpoint()? {
+                LayerCheckpoint::Embeddings(checkpoint) => embeddings = Some(checkpoint),
+                LayerCheckpoint::Transformer(checkpoint) => transformers.push(checkpoint),
+                LayerCheckpoint::OutputProjection(checkpoint) => {
+                    output_projection = Some(checkpoint)
+                }
+            }
+        }
+
+        Ok(ModelCheckpoint {
+            format_version: 1,
+            vocab_words: self.vocab.words.clone(),
+            embedding_dim: EMBEDDING_DIM,
+            hidden_dim: HIDDEN_DIM,
+            max_seq_len: MAX_SEQ_LEN,
+            num_heads: transformers
+                .first()
+                .map(|transformer| transformer.attention.num_heads)
+                .unwrap_or(4),
+            embeddings: embeddings.ok_or("Checkpoint has no embeddings layer")?,
+            transformers,
+            output_projection: output_projection
+                .ok_or("Checkpoint has no output projection layer")?,
+        })
+    }
+
+    pub fn save_checkpoint(&self, path: &std::path::Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Failed to create model directory: {error}"))?;
+        }
+
+        let json = serde_json::to_vec_pretty(&self.export_checkpoint()?)
+            .map_err(|error| format!("Failed to serialize model: {error}"))?;
+        std::fs::write(path, json).map_err(|error| format!("Failed to save model: {error}"))
+    }
+
+    pub fn load_checkpoint(path: &std::path::Path) -> Result<Self, String> {
+        let json = std::fs::read(path)
+            .map_err(|error| format!("Failed to read model checkpoint: {error}"))?;
+        let checkpoint: ModelCheckpoint = serde_json::from_slice(&json)
+            .map_err(|error| format!("Failed to parse model checkpoint: {error}"))?;
+
+        if checkpoint.format_version != 1 {
+            return Err(format!(
+                "Unsupported checkpoint format {}",
+                checkpoint.format_version
+            ));
+        }
+
+        let vocab_words_refs: Vec<&str> = checkpoint
+            .vocab_words
+            .iter()
+            .map(|word| word.as_str())
+            .collect();
+        let vocab = Vocab::new(vocab_words_refs);
+
+        let mut embeddings = Embeddings::new(vocab.clone());
+        embeddings.restore_checkpoint(&checkpoint.embeddings)?;
+
+        let mut network: Vec<Box<dyn Layer>> = vec![Box::new(embeddings)];
+        for transformer_checkpoint in &checkpoint.transformers {
+            let mut transformer = TransformerBlock::new_with_heads(
+                checkpoint.embedding_dim,
+                checkpoint.hidden_dim,
+                checkpoint.num_heads,
+            );
+            transformer.restore_checkpoint(transformer_checkpoint)?;
+            network.push(Box::new(transformer));
+        }
+
+        let mut output_projection =
+            OutputProjection::new(checkpoint.embedding_dim, checkpoint.vocab_words.len());
+        output_projection.restore_checkpoint(&checkpoint.output_projection)?;
+        network.push(Box::new(output_projection));
+
+        Ok(Self { vocab, network })
+    }
 }
 
 #[allow(dead_code)]
@@ -819,4 +920,90 @@ impl Default for GenerationConfig {
             stop_tokens: vec!["</s>".to_string()],
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeightMatrix {
+    pub rows: usize,
+    pub cols: usize,
+    pub values: Vec<f32>,
+}
+
+impl WeightMatrix {
+    pub fn from_ndarray(matrix: &Array2<f32>) -> Self {
+        Self {
+            rows: matrix.nrows(),
+            cols: matrix.ncols(),
+            values: matrix.iter().copied().collect(),
+        }
+    }
+
+    pub fn to_ndarray(&self) -> Result<Array2<f32>, String> {
+        Array2::from_shape_vec((self.rows, self.cols), self.values.clone())
+            .map_err(|error| format!("Invalid checkpoint weight shape: {error}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingCheckpoint {
+    pub token_embeddings: WeightMatrix,
+    pub positional_embeddings: WeightMatrix,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttentionCheckpoint {
+    pub num_heads: usize,
+    pub w_q: WeightMatrix,
+    pub w_k: WeightMatrix,
+    pub w_v: WeightMatrix,
+    pub w_o: WeightMatrix,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedForwardCheckpoint {
+    pub w1: WeightMatrix,
+    pub b1: WeightMatrix,
+    pub w2: WeightMatrix,
+    pub b2: WeightMatrix,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayerNormCheckpoint {
+    pub gamma: WeightMatrix,
+    pub beta: WeightMatrix,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransformerCheckpoint {
+    pub attention: AttentionCheckpoint,
+    pub feed_forward: FeedForwardCheckpoint,
+    pub norm1: LayerNormCheckpoint,
+    pub norm2: LayerNormCheckpoint,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputProjectionCheckpoint {
+    pub w_out: WeightMatrix,
+    pub b_out: WeightMatrix,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
+pub enum LayerCheckpoint {
+    Embeddings(EmbeddingCheckpoint),
+    Transformer(TransformerCheckpoint),
+    OutputProjection(OutputProjectionCheckpoint),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelCheckpoint {
+    pub format_version: u32,
+    pub vocab_words: Vec<String>,
+    pub embedding_dim: usize,
+    pub hidden_dim: usize,
+    pub max_seq_len: usize,
+    pub num_heads: usize,
+    pub embeddings: EmbeddingCheckpoint,
+    pub transformers: Vec<TransformerCheckpoint>,
+    pub output_projection: OutputProjectionCheckpoint,
 }

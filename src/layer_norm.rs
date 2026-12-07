@@ -1,6 +1,9 @@
 use ndarray::{Array2, Axis};
 
-use crate::{adam::Adam, llm::Layer};
+use crate::{
+    adam::Adam,
+    llm::{Layer, LayerNormCheckpoint, WeightMatrix},
+};
 
 pub struct LayerNorm {
     epsilon: f32,       // Small constant for stability
@@ -47,6 +50,19 @@ impl LayerNorm {
         self.cached_std = Some(std.clone());
         let normalized = (input - &mean) / (&std + self.epsilon);
         &self.gamma * &normalized + &self.beta
+    }
+
+    pub fn export_checkpoint(&self) -> LayerNormCheckpoint {
+        LayerNormCheckpoint {
+            gamma: WeightMatrix::from_ndarray(&self.gamma),
+            beta: WeightMatrix::from_ndarray(&self.beta),
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, checkpoint: &LayerNormCheckpoint) -> Result<(), String> {
+        self.gamma = checkpoint.gamma.to_ndarray()?;
+        self.beta = checkpoint.beta.to_ndarray()?;
+        Ok(())
     }
 }
 

@@ -1,7 +1,10 @@
 use ndarray::{Array2, Axis};
 use rand_distr::{Distribution, Normal};
 
-use crate::{adam::Adam, llm::Layer};
+use crate::{
+    adam::Adam,
+    llm::{FeedForwardCheckpoint, Layer, WeightMatrix},
+};
 
 pub struct FeedForward {
     w1: Array2<f32>,
@@ -59,6 +62,23 @@ impl FeedForward {
         let tanh_inner = inner.tanh();
         0.5 * (1.0 + tanh_inner)
             + 0.5 * x * (1.0 - tanh_inner * tanh_inner) * c * (1.0 + 3.0 * 0.044715 * x * x)
+    }
+
+    pub fn export_checkpoint(&self) -> FeedForwardCheckpoint {
+        FeedForwardCheckpoint {
+            w1: WeightMatrix::from_ndarray(&self.w1),
+            b1: WeightMatrix::from_ndarray(&self.b1),
+            w2: WeightMatrix::from_ndarray(&self.w2),
+            b2: WeightMatrix::from_ndarray(&self.b2),
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, checkpoint: &FeedForwardCheckpoint) -> Result<(), String> {
+        self.w1 = checkpoint.w1.to_ndarray()?;
+        self.b1 = checkpoint.b1.to_ndarray()?;
+        self.w2 = checkpoint.w2.to_ndarray()?;
+        self.b2 = checkpoint.b2.to_ndarray()?;
+        Ok(())
     }
 }
 
