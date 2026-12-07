@@ -47,6 +47,19 @@ impl FeedForward {
             optimizer_b2: Adam::new((1, embedding_dim)),
         }
     }
+
+    pub fn gelu(x: f32) -> f32 {
+        let c = (2.0_f32 / std::f32::consts::PI).sqrt();
+        0.5 * x * (1.0 + (c * (x + 0.044715 * x * x * x)).tanh())
+    }
+
+    pub fn gelu_derivative(x: f32) -> f32 {
+        let c = (2.0_f32 / std::f32::consts::PI).sqrt();
+        let inner = c * (x + 0.044715 * x * x * x);
+        let tanh_inner = inner.tanh();
+        0.5 * (1.0 + tanh_inner)
+            + 0.5 * x * (1.0 - tanh_inner * tanh_inner) * c * (1.0 + 3.0 * 0.044715 * x * x)
+    }
 }
 
 impl Layer for FeedForward {
@@ -56,9 +69,13 @@ impl Layer for FeedForward {
 
     fn backward(&mut self, grads: &Array2<f32>, lr: f32) -> Array2<f32> {
         // Unwrap cached values
-        let input = self.input.as_ref().expect("forward must be run first");
-        let hidden_pre_activation = self.hidden_pre_activation.as_ref().unwrap();
-        let hidden_post_activation = self.hidden_post_activation.as_ref().unwrap();
+        let (Some(input), Some(hidden_pre_activation), Some(hidden_post_activation)) = (
+            self.input.as_ref(),
+            self.hidden_pre_activation.as_ref(),
+            self.hidden_post_activation.as_ref(),
+        ) else {
+            return grads.clone();
+        };
 
         // Compute gradients for W2 and b2
         let grad_w2 = hidden_post_activation.t().dot(grads);
@@ -67,9 +84,9 @@ impl Layer for FeedForward {
         // Gradient w.r.t. hidden_post_activation
         let grad_hidden_post_activation = grads.dot(&self.w2.t());
 
-        // Gradient through ReLU
-        let relu_grad = hidden_pre_activation.mapv(|x| if x > 0.0 { 1.0 } else { 0.0 });
-        let grad_hidden_pre_activation = grad_hidden_post_activation * relu_grad;
+        // Gradient through GELU
+        let gelu_grad = hidden_pre_activation.mapv(Self::gelu_derivative);
+        let grad_hidden_pre_activation = grad_hidden_post_activation * gelu_grad;
 
         // Gradient w.r.t. W1 and b1
         let grad_w1 = input.t().dot(&grad_hidden_pre_activation);
@@ -80,23 +97,18 @@ impl Layer for FeedForward {
         // Gradient w.r.t. input (through feed-forward computation)
         let grad_input_feedforward = grad_hidden_pre_activation.dot(&self.w1.t());
 
-        // Add gradient from residual connection
-        // Forward: output = W2(ReLU(W1*input + b1)) + b2 + input
-        // Backward: grad_input = grad_feedforward + grad_residual
-        let grad_input = grad_input_feedforward + grads;
-
         // Update parameters via Adam optimizer
         self.optimizer_w2.step(&mut self.w2, &grad_w2, lr);
         self.optimizer_b2.step(&mut self.b2, &grad_b2, lr);
         self.optimizer_w1.step(&mut self.w1, &grad_w1, lr);
         self.optimizer_b1.step(&mut self.b1, &grad_b1, lr);
 
-        grad_input
+        grad_input_feedforward
     }
 
     fn forward(&mut self, input: &Array2<f32>) -> Array2<f32> {
         let hidden_pre_activation = input.dot(&self.w1) + &self.b1;
-        let hidden_post_activation = hidden_pre_activation.mapv(|x| x.max(0.0)); // ReLU
+        let hidden_post_activation = hidden_pre_activation.mapv(Self::gelu); // GELU
 
         let output = hidden_post_activation.dot(&self.w2) + &self.b2;
 
@@ -105,10 +117,17 @@ impl Layer for FeedForward {
         self.hidden_pre_activation = Some(hidden_pre_activation);
         self.hidden_post_activation = Some(hidden_post_activation);
 
-        output + input // residual connection (no LayerNorm here)
+        output
     }
 
     fn parameters(&self) -> usize {
         self.b1.len() + self.b2.len() + self.w1.len() + self.w2.len()
+    }
+
+    fn set_weight_decay(&mut self, weight_decay: f32) {
+        self.optimizer_w1.set_weight_decay(weight_decay);
+        self.optimizer_b1.set_weight_decay(weight_decay);
+        self.optimizer_w2.set_weight_decay(weight_decay);
+        self.optimizer_b2.set_weight_decay(weight_decay);
     }
 }

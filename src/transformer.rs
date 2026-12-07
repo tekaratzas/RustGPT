@@ -19,6 +19,15 @@ impl TransformerBlock {
             norm2: LayerNorm::new(embedding_dim),
         }
     }
+
+    pub fn new_with_heads(embedding_dim: usize, hidden_dim: usize, num_heads: usize) -> Self {
+        TransformerBlock {
+            attention: SelfAttention::new_with_heads(embedding_dim, num_heads),
+            feed_forward: FeedForward::new(embedding_dim, hidden_dim),
+            norm1: LayerNorm::new(embedding_dim),
+            norm2: LayerNorm::new(embedding_dim),
+        }
+    }
 }
 
 impl Layer for TransformerBlock {
@@ -27,28 +36,25 @@ impl Layer for TransformerBlock {
     }
 
     fn forward(&mut self, input: &Array2<f32>) -> Array2<f32> {
-        // Standard Transformer architecture: attention + norm -> feedforward + norm
-        let attention_out = self.attention.forward(input); // includes residual
-        let norm1_out = self.norm1.normalize(&attention_out);
+        let normalized_attention_input = self.norm1.normalize(input);
+        let attention_out = self.attention.forward(&normalized_attention_input);
+        let residual_attention = input + &attention_out;
 
-        let feed_forward_out = self.feed_forward.forward(&norm1_out); // includes residual
+        let normalized_feed_forward_input = self.norm2.normalize(&residual_attention);
+        let feed_forward_out = self.feed_forward.forward(&normalized_feed_forward_input);
 
-        self.norm2.normalize(&feed_forward_out)
+        &residual_attention + &feed_forward_out
     }
 
     fn backward(&mut self, grads: &Array2<f32>, lr: f32) -> Array2<f32> {
-        // Backward through second LayerNorm
-        let grad_norm2 = self.norm2.backward(grads, lr);
+        let grad_ffn = self.feed_forward.backward(grads, lr);
+        let grad_norm2 = self.norm2.backward(&grad_ffn, lr);
+        let grad_residual_attention = grads + &grad_norm2;
 
-        // Backward through feed-forward (includes residual connection)
-        let grad_ffn = self.feed_forward.backward(&grad_norm2, lr);
+        let grad_attention = self.attention.backward(&grad_residual_attention, lr);
+        let grad_norm1 = self.norm1.backward(&grad_attention, lr);
 
-        // Backward through first LayerNorm
-        let grad_norm1 = self.norm1.backward(&grad_ffn, lr);
-
-        // Backward through attention (includes residual connection)
-
-        self.attention.backward(&grad_norm1, lr)
+        &grad_residual_attention + &grad_norm1
     }
 
     fn parameters(&self) -> usize {
@@ -56,5 +62,12 @@ impl Layer for TransformerBlock {
             + self.feed_forward.parameters()
             + self.norm1.parameters()
             + self.norm2.parameters()
+    }
+
+    fn set_weight_decay(&mut self, weight_decay: f32) {
+        self.attention.set_weight_decay(weight_decay);
+        self.feed_forward.set_weight_decay(weight_decay);
+        self.norm1.set_weight_decay(weight_decay);
+        self.norm2.set_weight_decay(weight_decay);
     }
 }

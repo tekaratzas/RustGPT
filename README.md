@@ -1,202 +1,257 @@
-# 🦀 Rust LLM from Scratch
+# 🦀 RustGPT
 
-[![Check](https://github.com/tekaratzas/RustGPT/actions/workflows/check.yml/badge.svg)](https://github.com/tekaratzas/RustGPT/actions/workflows/check.yml) [![Test](https://github.com/tekaratzas/RustGPT/actions/workflows/test.yml/badge.svg)](https://github.com/tekaratzas/RustGPT/actions/workflows/test.yml)
+[![Check](https://github.com/tekaratzas/RustGPT/actions/workflows/check.yml/badge.svg)](https://github.com/tekaratzas/RustGPT/actions/workflows/check.yml)
+[![Test](https://github.com/tekaratzas/RustGPT/actions/workflows/test.yml/badge.svg)](https://github.com/tekaratzas/RustGPT/actions/workflows/test.yml)
 
+A compact transformer language model implemented from scratch in Rust. The project uses `ndarray` for tensor operations and avoids PyTorch, TensorFlow, Candle, and other ML frameworks.
 
-https://github.com/user-attachments/assets/ec4a4100-b03a-4b3c-a7d6-806ea54ed4ed
+## What This Demonstrates
 
-A complete **Large Language Model implementation in pure Rust** with no external ML frameworks. Built from the ground up using only `ndarray` for matrix operations.
+- Pre-training on factual text
+- Instruction tuning for conversational examples
+- Causal multi-head self-attention
+- Pre-LayerNorm transformer residual blocks
+- Sinusoidal positional embeddings
+- Exact GELU feed-forward networks
+- Full forward and backward passes
+- Adam optimization with weight decay and gradient clipping
+- Mini-batch training, validation, early stopping, and learning-rate schedules
+- Loss, perplexity, and token-accuracy reporting
+- Interactive greedy text generation
 
-## 🚀 What This Is
+## What This Is Not
 
-This project demonstrates how to build a transformer-based language model from scratch in Rust, including:
-- **Pre-training** on factual text completion
-- **Instruction tuning** for conversational AI
-- **Interactive chat mode** for testing
-- **Full backpropagation** with gradient clipping
-- **Modular architecture** with clean separation of concerns
+RustGPT is an educational implementation rather than a production language model. It is intentionally small, trains on a limited dataset, and has no model serialization or large-scale inference optimizations.
 
-## ❌ What This Isn't
+## Key Files
 
-This is not a production grade LLM. It is so far away from the larger models.
+- [`src/main.rs`](src/main.rs) — dataset loading, model construction, training, and interactive chat
+- [`src/llm.rs`](src/llm.rs) — tokenization, training configuration, metrics, forward pass, and generation
+- [`src/transformer.rs`](src/transformer.rs) — pre-LayerNorm transformer block
+- [`src/self_attention.rs`](src/self_attention.rs) — causal multi-head attention
+- [`src/feed_forward.rs`](src/feed_forward.rs) — position-wise GELU network
+- [`src/embeddings.rs`](src/embeddings.rs) — token and sinusoidal positional embeddings
+- [`src/layer_norm.rs`](src/layer_norm.rs) — layer normalization
+- [`src/adam.rs`](src/adam.rs) — Adam optimizer and weight decay
+- [`src/dataset_loader.rs`](src/dataset_loader.rs) — JSON/CSV loading and deterministic splitting
 
-This is just a toy project that demonstrates how these models work under the hood.
+## Architecture
 
-## 🔍 Key Files to Explore
-
-Start with these two core files to understand the implementation:
-
-- **[`src/main.rs`](src/main.rs)** - Training pipeline, data preparation, and interactive mode
-- **[`src/llm.rs`](src/llm.rs)** - Core LLM implementation with forward/backward passes and training logic
-
-## 🏗️ Architecture
-
-The model uses a **transformer-based architecture** with the following components:
-
+```text
+Text
+  → Punctuation-aware tokenization
+  → Token embeddings + sinusoidal positions
+  → 3 × Pre-LayerNorm transformer blocks
+      → Causal 4-head self-attention
+      → Residual connection
+      → Layer normalization
+      → GELU feed-forward network
+      → Residual connection
+  → Vocabulary output projection
+  → Greedy next-token prediction
 ```
-Input Text → Tokenization → Embeddings → Transformer Blocks → Output Projection → Predictions
-```
+
+### Configuration
+
+- Vocabulary size: built dynamically from training data
+- Embedding dimension: `128`
+- Feed-forward hidden dimension: `256`
+- Maximum sequence length: `80`
+- Transformer blocks: `3`
+- Attention heads: `4`
+- Activation: exact GELU
+- Normalization: pre-LayerNorm
+- Position encoding: sinusoidal
 
 ### Project Structure
 
-```
+```text
 src/
-├── main.rs              # 🎯 Training pipeline and interactive mode
-├── llm.rs               # 🧠 Core LLM implementation and training logic
-├── lib.rs               # 📚 Library exports and constants
-├── transformer.rs       # 🔄 Transformer block (attention + feed-forward)
-├── self_attention.rs    # 👀 Multi-head self-attention mechanism
-├── feed_forward.rs      # ⚡ Position-wise feed-forward networks
-├── embeddings.rs        # 📊 Token embedding layer
-├── output_projection.rs # 🎰 Final linear layer for vocabulary predictions
-├── vocab.rs            # 📝 Vocabulary management and tokenization
-├── layer_norm.rs       # 🧮 Layer normalization
-└── adam.rs             # 🏃 Adam optimizer implementation
+├── main.rs
+├── llm.rs
+├── lib.rs
+├── transformer.rs
+├── self_attention.rs
+├── feed_forward.rs
+├── embeddings.rs
+├── output_projection.rs
+├── vocab.rs
+├── layer_norm.rs
+├── adam.rs
+└── dataset_loader.rs
 
 tests/
-├── llm_test.rs         # Tests for core LLM functionality
-├── transformer_test.rs # Tests for transformer blocks
-├── self_attention_test.rs # Tests for attention mechanisms
-├── feed_forward_test.rs # Tests for feed-forward layers
-├── embeddings_test.rs  # Tests for embedding layers
-├── vocab_test.rs       # Tests for vocabulary handling
-├── adam_test.rs        # Tests for optimizer
-└── output_projection_test.rs # Tests for output layer
+├── llm_test.rs
+├── transformer_test.rs
+├── self_attention_test.rs
+├── feed_forward_test.rs
+├── embeddings_test.rs
+├── vocab_test.rs
+├── adam_test.rs
+├── output_projection_test.rs
+└── dataset_loader_test.rs
 ```
 
-## 🧪 What The Model Learns
+## Training Data
 
-The implementation includes two training phases:
+The model uses two data phases:
 
-1. **Pre-training**: Learns basic world knowledge from factual statements
-   - "The sun rises in the east and sets in the west"
-   - "Water flows downhill due to gravity"
-   - "Mountains are tall and rocky formations"
+1. **Pre-training** — short factual statements from [`data/pretraining_data.json`](data/pretraining_data.json)
+2. **Instruction tuning** — question/answer and conversational examples from [`data/chat_training_data.json`](data/chat_training_data.json)
 
-2. **Instruction Tuning**: Learns conversational patterns
-   - "User: How do mountains form? Assistant: Mountains are formed through tectonic forces..."
-   - Handles greetings, explanations, and follow-up questions
+The default executable uses deterministic seeds, mini-batches, validation splitting, cosine learning-rate decay, early stopping, and weight decay.
 
-## 🚀 Quick Start
+## Quick Start
 
 ```bash
-# Clone and run
 git clone https://github.com/tekaratzas/RustGPT.git
 cd RustGPT
 cargo run
-
-# The model will:
-# 1. Build vocabulary from training data
-# 2. Pre-train on factual statements (100 epochs)
-# 3. Instruction-tune on conversational data (100 epochs)
-# 4. Enter interactive mode for testing
 ```
 
-## 🎮 Interactive Mode
+The executable will:
 
-After training, test the model interactively:
+1. Load pre-training and chat data.
+2. Build a vocabulary from all examples.
+3. Construct three four-head transformer blocks.
+4. Run pre-training.
+5. Run instruction tuning.
+6. Enter interactive chat mode.
 
-```
+### Interactive Mode
+
+```text
 Enter prompt: How do mountains form?
-Model output: Mountains are formed through tectonic forces or volcanism over long geological time periods
+Model output: <generated answer>
 
-Enter prompt: What causes rain?
-Model output: Rain is caused by water vapor in clouds condensing into droplets that become too heavy to remain airborne
+Enter prompt: exit
+Exiting interactive mode.
 ```
 
-## 🧮 Technical Implementation
+Prompts are automatically prefixed with `User:` in interactive mode.
 
-### Model Configuration
-- **Vocabulary Size**: Dynamic (built from training data)
-- **Embedding Dimension**: 128 (defined by `EMBEDDING_DIM` in `src/lib.rs`)
-- **Hidden Dimension**: 256 (defined by `HIDDEN_DIM` in `src/lib.rs`)
-- **Max Sequence Length**: 80 tokens (defined by `MAX_SEQ_LEN` in `src/lib.rs`)
-- **Architecture**: 3 Transformer blocks + embeddings + output projection
+## Training Details
 
-### Training Details
-- **Optimizer**: Adam with gradient clipping
-- **Pre-training LR**: 0.0005 (100 epochs)
-- **Instruction Tuning LR**: 0.0001 (100 epochs)
-- **Loss Function**: Cross-entropy loss
-- **Gradient Clipping**: L2 norm capped at 5.0
+### Training Configuration
 
-### Key Features
-- **Custom tokenization** with punctuation handling
-- **Greedy decoding** for text generation
-- **Gradient clipping** for training stability
-- **Modular layer system** with clean interfaces
-- **Comprehensive test coverage** for all components
+`TrainingConfig` controls epochs, learning rate, batch size, validation fraction, early-stopping patience, scheduler, random seed, weight decay, and gradient clipping.
 
-## 🔧 Development
+```rust
+use llm::{LearningRateSchedule, TrainingConfig};
+
+let config = TrainingConfig {
+    epochs: 100,
+    learning_rate: 0.0005,
+    batch_size: 8,
+    validation_fraction: 0.1,
+    patience: 10,
+    lr_schedule: LearningRateSchedule::CosineDecay,
+    seed: 42,
+    weight_decay: 0.0001,
+    max_grad_norm: 5.0,
+};
+```
+
+Supported schedules:
+
+- `LearningRateSchedule::Constant`
+- `LearningRateSchedule::StepDecay { step_size, gamma }`
+- `LearningRateSchedule::CosineDecay`
+
+Each completed epoch reports:
+
+- Training loss
+- Training perplexity
+- Training token accuracy
+- Validation loss
+- Validation token accuracy
+- Validation perplexity
+
+The default pre-training and instruction-tuning phases use cosine decay. Training stops early when validation loss stops improving for the configured patience interval.
+
+## Development
 
 ```bash
-# Run all tests
+# Run the complete test suite
 cargo test
 
-# Test specific components
+# Run strict lint checks
+cargo clippy --all-targets -- -D warnings
+
+# Format sources
+cargo fmt
+
+# Build an optimized binary
+cargo build --release
+
+# Run a specific test suite
 cargo test --test llm_test
 cargo test --test transformer_test
 cargo test --test self_attention_test
-
-# Build optimized version
-cargo build --release
-
-# Run with verbose output
-cargo test -- --nocapture
 ```
 
-## 🧠 Learning Resources
+The tests cover Adam, datasets, embeddings, feed-forward layers, layer normalization, output projection, attention, transformer blocks, vocabulary, and LLM behavior.
 
-This implementation demonstrates key ML concepts:
-- **Transformer architecture** (attention, feed-forward, layer norm)
-- **Backpropagation** through neural networks
-- **Language model training** (pre-training + fine-tuning)
-- **Tokenization** and vocabulary management
-- **Gradient-based optimization** with Adam
+## Learning Resources
 
-Perfect for understanding how modern LLMs work under the hood!
+This implementation is designed to make the following concepts inspectable:
 
-## 📊 Dependencies
+- Multi-head causal attention
+- Pre-LayerNorm residual transformer blocks
+- GELU position-wise feed-forward layers
+- Cross-entropy training and softmax gradients
+- Backpropagation through attention, normalization, embeddings, and projection
+- Adam moments and decoupled weight decay
+- Deterministic mini-batch shuffling
+- Validation-driven early stopping
+- Learning-rate scheduling
+- Greedy autoregressive decoding
 
-- `ndarray` - N-dimensional arrays for matrix operations
-- `rand` + `rand_distr` - Random number generation for initialization
+## Dependencies
 
-No PyTorch, TensorFlow, or Candle - just pure Rust and linear algebra!
+- `ndarray` — arrays and matrix operations
+- `rand` / `rand_distr` — random initialization and deterministic training support
+- `serde` / `serde_json` — JSON datasets
+- `csv` — optional CSV data loading
+- `bincode` — serialization dependency, reserved for future model persistence
 
-## 🤝 Contributing
+No deep-learning framework is required.
 
-Contributions are welcome! This project is perfect for learning and experimentation.
+## Roadmap
 
-### High Priority Features Needed
-- **🏪 Model Persistence** - Save/load trained parameters to disk (currently all in-memory)
-- **⚡ Performance optimizations** - SIMD, parallel training, memory efficiency
-- **🎯 Better sampling** - Beam search, top-k/top-p, temperature scaling
-- **📊 Evaluation metrics** - Perplexity, benchmarks, training visualizations
+### High Priority
 
-### Areas for Improvement
-- **Advanced architectures** (multi-head attention, positional encoding, RoPE)
-- **Training improvements** (different optimizers, learning rate schedules, regularization)
-- **Data handling** (larger datasets, tokenizer improvements, streaming)
-- **Model analysis** (attention visualization, gradient analysis, interpretability)
+- Save and load trained model parameters and vocabulary
+- Add model checkpointing and resume support
+- Add top-k, top-p, and temperature sampling
+- Add beam search and repetition penalties
+- Add KV caching for faster generation
+- Add a real train/validation/test split to the executable
+- Separate dropout or attention dropout as an optional runtime feature
 
-### Getting Started
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/model-persistence`
-3. Make your changes and add tests
-4. Run the test suite: `cargo test`
-5. Submit a pull request with a clear description
+### Architecture
 
-### Code Style
-- Follow standard Rust conventions (`cargo fmt`)
-- Add comprehensive tests for new features
-- Update documentation and README as needed
-- Keep the "from scratch" philosophy - avoid heavy ML dependencies
+- RoPE positional encoding
+- SwiGLU or configurable activation selection
+- Configurable transformer depth and head count in the executable
+- Attention visualization and gradient inspection
+- Streaming or batched inference
 
-### Ideas for Contributions
-- 🚀 **Beginner**: Model save/load, more training data, config files
-- 🔥 **Intermediate**: Beam search, positional encodings, training checkpoints
-- ⚡ **Advanced**: Multi-head attention, layer parallelization, custom optimizations
+### Engineering
 
-Questions? Open an issue or start a discussion!
+- SIMD or parallel matrix operations
+- Memory-efficient attention implementations
+- CLI configuration for datasets and training parameters
+- Better benchmark and visualization tooling
 
-No PyTorch, TensorFlow, or Candle - just pure Rust and linear algebra!
+## Contributing
+
+1. Fork the repository and create a feature branch.
+2. Follow Rust formatting conventions with `cargo fmt`.
+3. Add focused tests for new behavior.
+4. Run `cargo test` and `cargo clippy --all-targets -- -D warnings`.
+5. Update this README when public behavior changes.
+
+## License
+
+See [`LICENSE.txt`](LICENSE.txt).

@@ -1,21 +1,26 @@
 use std::f32;
 
-use ndarray::Array2;
+use ndarray::{Array2, Axis, concatenate, s};
 use rand_distr::{Distribution, Normal};
 
 use crate::{EMBEDDING_DIM, adam::Adam, llm::Layer};
 
 pub struct SelfAttention {
+    #[allow(dead_code)]
     pub embedding_dim: usize,
+    pub num_heads: usize,
+    pub head_dim: usize,
     w_q: Array2<f32>, // Weight matrices for Q, K, V
     w_k: Array2<f32>,
     w_v: Array2<f32>,
+    w_o: Array2<f32>,
 
     cached_input: Option<Array2<f32>>,
 
     optimizer_w_q: Adam,
     optimizer_w_k: Adam,
     optimizer_w_v: Adam,
+    optimizer_w_o: Adam,
 }
 
 impl Default for SelfAttention {
@@ -27,6 +32,18 @@ impl Default for SelfAttention {
 impl SelfAttention {
     /// Initializes a Transformer with random Q, K, V weights
     pub fn new(embedding_dim: usize) -> Self {
+        Self::new_with_heads(embedding_dim, 4)
+    }
+
+    pub fn new_with_heads(embedding_dim: usize, num_heads: usize) -> Self {
+        assert!(num_heads > 0, "attention requires at least one head");
+        assert_eq!(
+            embedding_dim % num_heads,
+            0,
+            "embedding_dim must divide evenly by num_heads"
+        );
+        let head_dim = embedding_dim / num_heads;
+
         let mut rng = rand::rng();
         // Xavier/He initialization: std = sqrt(2 / fan_in)
         let std = (2.0 / embedding_dim as f32).sqrt();
@@ -34,13 +51,17 @@ impl SelfAttention {
 
         SelfAttention {
             embedding_dim,
+            num_heads,
+            head_dim,
             w_q: Array2::from_shape_fn((embedding_dim, embedding_dim), |_| normal.sample(&mut rng)),
             w_k: Array2::from_shape_fn((embedding_dim, embedding_dim), |_| normal.sample(&mut rng)),
             w_v: Array2::from_shape_fn((embedding_dim, embedding_dim), |_| normal.sample(&mut rng)),
+            w_o: Array2::from_shape_fn((embedding_dim, embedding_dim), |_| normal.sample(&mut rng)),
             cached_input: None,
             optimizer_w_q: Adam::new((embedding_dim, embedding_dim)),
             optimizer_w_k: Adam::new((embedding_dim, embedding_dim)),
             optimizer_w_v: Adam::new((embedding_dim, embedding_dim)),
+            optimizer_w_o: Adam::new((embedding_dim, embedding_dim)),
         }
     }
 
@@ -51,35 +72,20 @@ impl SelfAttention {
         (q, k, v)
     }
 
-    fn attention(&self, q: &Array2<f32>, k: &Array2<f32>, v: &Array2<f32>) -> Array2<f32> {
-        let dk = (self.embedding_dim as f32).sqrt();
-
-        let k_t = k.t();
-        let mut scores = q.dot(&k_t) / dk;
-
-        // Apply causal masking - prevent attention to future tokens
-        let seq_len = scores.shape()[0];
-        for i in 0..seq_len {
-            for j in (i + 1)..seq_len {
-                scores[[i, j]] = f32::NEG_INFINITY;
-            }
-        }
-
-        let weights = self.softmax(&scores);
-        weights.dot(v)
-    }
-
     fn softmax(&self, scores: &Array2<f32>) -> Array2<f32> {
         let mut result = scores.clone();
 
         // Apply softmax row-wise
         for mut row in result.rows_mut() {
-            let max_val = row.iter().max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
-            // Calculate exp for each element
+            let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            if max_val == f32::NEG_INFINITY {
+                continue;
+            }
             let exp_values: Vec<f32> = row.iter().map(|&x| (x - max_val).exp()).collect();
             let sum_exp: f32 = exp_values.iter().sum();
-
-            // Normalize by sum
+            if sum_exp == 0.0 {
+                continue;
+            }
             for (i, &exp_val) in exp_values.iter().enumerate() {
                 row[i] = exp_val / sum_exp;
             }
@@ -126,64 +132,107 @@ impl Layer for SelfAttention {
 
     fn forward(&mut self, input: &Array2<f32>) -> Array2<f32> {
         self.cached_input = Some(input.clone());
-        let qkv = self.compute_qkv(input);
-        let attention = self.attention(&qkv.0, &qkv.1, &qkv.2);
-        attention + input // residual connection (no LayerNorm here)
+        let (q, k, v) = self.compute_qkv(input);
+        let scale = (self.head_dim as f32).sqrt();
+        let mut contexts: Vec<Array2<f32>> = Vec::with_capacity(self.num_heads);
+
+        for head in 0..self.num_heads {
+            let start = head * self.head_dim;
+            let end = start + self.head_dim;
+            let q_head = q.slice(s![.., start..end]).to_owned();
+            let k_head = k.slice(s![.., start..end]).to_owned();
+            let v_head = v.slice(s![.., start..end]).to_owned();
+
+            let mut scores = q_head.dot(&k_head.t()) / scale;
+            for i in 0..scores.nrows() {
+                for j in (i + 1)..scores.ncols() {
+                    scores[[i, j]] = f32::NEG_INFINITY;
+                }
+            }
+            let weights = self.softmax(&scores);
+            contexts.push(weights.dot(&v_head));
+        }
+
+        let mut concatenated = contexts.remove(0);
+        for context in contexts {
+            concatenated = concatenate![Axis(1), concatenated, context];
+        }
+        concatenated.dot(&self.w_o)
     }
 
     fn backward(&mut self, grads: &Array2<f32>, lr: f32) -> Array2<f32> {
-        let input = self.cached_input.as_ref().unwrap();
+        let Some(input) = self.cached_input.as_ref() else {
+            return grads.clone();
+        };
+
         let q = input.dot(&self.w_q);
         let k = input.dot(&self.w_k);
         let v = input.dot(&self.w_v);
-        let dk = self.w_q.shape()[1] as f32;
-        let scale = dk.sqrt();
+        let scale = (self.head_dim as f32).sqrt();
 
-        let mut scores = q.dot(&k.t()) / scale;
+        let mut concatenated_context = Array2::zeros((input.nrows(), self.embedding_dim));
+        let mut grad_q = Array2::zeros(q.dim());
+        let mut grad_k = Array2::zeros(k.dim());
+        let mut grad_v = Array2::zeros(v.dim());
+        let grad_concat = grads.dot(&self.w_o.t());
 
-        // Apply causal masking - prevent attention to future tokens
-        let seq_len = scores.shape()[0];
-        for i in 0..seq_len {
-            for j in (i + 1)..seq_len {
-                scores[[i, j]] = f32::NEG_INFINITY;
+        for head in 0..self.num_heads {
+            let start = head * self.head_dim;
+            let end = start + self.head_dim;
+
+            let q_head = q.slice(s![.., start..end]).to_owned();
+            let k_head = k.slice(s![.., start..end]).to_owned();
+            let v_head = v.slice(s![.., start..end]).to_owned();
+
+            let mut scores = q_head.dot(&k_head.t()) / scale;
+            for i in 0..scores.nrows() {
+                for j in (i + 1)..scores.ncols() {
+                    scores[[i, j]] = f32::NEG_INFINITY;
+                }
             }
+            let weights = self.softmax(&scores);
+            let context = weights.dot(&v_head);
+            concatenated_context
+                .slice_mut(s![.., start..end])
+                .assign(&context);
+
+            let grad_context = grad_concat.slice(s![.., start..end]).to_owned();
+            let grad_weights = grad_context.dot(&v_head.t());
+            let grad_scores = SelfAttention::softmax_backward(&weights, &grad_weights);
+
+            let grad_q_head = grad_scores.dot(&k_head) / scale;
+            let grad_k_head = grad_scores.t().dot(&q_head) / scale;
+            let grad_v_head = weights.t().dot(&grad_context);
+
+            grad_q.slice_mut(s![.., start..end]).assign(&grad_q_head);
+            grad_k.slice_mut(s![.., start..end]).assign(&grad_k_head);
+            grad_v.slice_mut(s![.., start..end]).assign(&grad_v_head);
         }
 
-        let attn_weights = self.softmax(&scores); // also cached
-
-        // Step 1: grads = ∂L/∂attn_output
-        let grad_attn_weights = grads.dot(&v.t());
-        let grad_v = attn_weights.t().dot(grads);
-
-        // Step 2: softmax backward
-        let grad_scores = SelfAttention::softmax_backward(&attn_weights, &grad_attn_weights); // [seq_len, seq_len]
-
-        // Step 3: ∂L/∂Q and ∂L/∂K
-        let grad_q = grad_scores.dot(&k);
-        let grad_k = grad_scores.t().dot(&q);
-
-        // Step 4: ∂L/∂W_q/W_k/W_v
+        let grad_w_o = concatenated_context.t().dot(grads);
         let grad_w_q = input.t().dot(&grad_q);
         let grad_w_k = input.t().dot(&grad_k);
         let grad_w_v = input.t().dot(&grad_v);
 
-        // Step 5: ∂L/∂input (gradient through attention computation)
-        let grad_input_attention =
+        let grad_input =
             grad_q.dot(&self.w_q.t()) + grad_k.dot(&self.w_k.t()) + grad_v.dot(&self.w_v.t());
 
-        // Step 6: Add gradient from residual connection
-        // Forward: residual = attention + input, so gradient flows directly through
-        let grad_input = grad_input_attention + grads;
-
-        // Step 7: update weights
         self.optimizer_w_q.step(&mut self.w_q, &grad_w_q, lr);
         self.optimizer_w_k.step(&mut self.w_k, &grad_w_k, lr);
         self.optimizer_w_v.step(&mut self.w_v, &grad_w_v, lr);
+        self.optimizer_w_o.step(&mut self.w_o, &grad_w_o, lr);
 
         grad_input
     }
 
     fn parameters(&self) -> usize {
-        self.w_k.len() + self.w_q.len() + self.w_v.len()
+        self.w_k.len() + self.w_q.len() + self.w_v.len() + self.w_o.len()
+    }
+
+    fn set_weight_decay(&mut self, weight_decay: f32) {
+        self.optimizer_w_q.set_weight_decay(weight_decay);
+        self.optimizer_w_k.set_weight_decay(weight_decay);
+        self.optimizer_w_v.set_weight_decay(weight_decay);
+        self.optimizer_w_o.set_weight_decay(weight_decay);
     }
 }

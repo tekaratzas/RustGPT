@@ -41,22 +41,24 @@ impl Embeddings {
     }
 
     fn init_positional_embeddings(max_seq_len: usize, embedding_dim: usize) -> Array2<f32> {
-        let mut rng = rand::rng();
-        let normal = Normal::new(0.0, 0.02).unwrap(); // Increased for better learning
-        Array2::from_shape_fn((max_seq_len, embedding_dim), |_| normal.sample(&mut rng))
+        Array2::from_shape_fn((max_seq_len, embedding_dim), |(position, dimension)| {
+            let pair = dimension / 2;
+            let exponent = 2.0 * pair as f32 / embedding_dim as f32;
+            let angle = position as f32 / 10_000_f32.powf(exponent);
+            if dimension % 2 == 0 {
+                angle.sin()
+            } else {
+                angle.cos()
+            }
+        })
     }
 
     fn get_token_embeddings(embeddings: &Array2<f32>, token_ids: &[usize]) -> Array2<f32> {
         let mut token_embeds = Array2::<f32>::zeros((token_ids.len(), embeddings.ncols()));
         for (i, &token_id) in token_ids.iter().enumerate() {
-            if token_id >= embeddings.nrows() {
-                panic!(
-                    "Token ID {} out of bounds for vocab size {}",
-                    token_id,
-                    embeddings.nrows()
-                );
+            if token_id < embeddings.nrows() {
+                token_embeds.row_mut(i).assign(&embeddings.row(token_id));
             }
-            token_embeds.row_mut(i).assign(&embeddings.row(token_id));
         }
         token_embeds
     }
@@ -65,13 +67,7 @@ impl Embeddings {
         positional_encodings: &Array2<f32>,
         seq_len: usize,
     ) -> Array2<f32> {
-        if seq_len > positional_encodings.nrows() {
-            panic!(
-                "Sequence length {} exceeds maximum {}",
-                seq_len,
-                positional_encodings.nrows()
-            );
-        }
+        let seq_len = seq_len.min(positional_encodings.nrows());
         positional_encodings.slice(s![0..seq_len, ..]).to_owned()
     }
 
@@ -96,34 +92,27 @@ impl Layer for Embeddings {
     }
 
     fn backward(&mut self, grads: &Array2<f32>, lr: f32) -> Array2<f32> {
-        let input = self.cached_input.as_ref().unwrap();
+        let Some(input) = self.cached_input.as_ref() else {
+            return grads.clone();
+        };
         let token_ids: Vec<usize> = input.iter().map(|&x| x as usize).collect();
-        let grads = grads.view(); // (sequence_length, embedding_dim)
+        let grads = grads.view();
 
-        // Initialize gradients for embeddings
         let mut token_grads = Array2::zeros(self.token_embeddings.dim());
         let mut positional_grads = Array2::zeros(self.positional_embeddings.dim());
 
         for (i, &token_id) in token_ids.iter().enumerate() {
-            if token_id >= self.token_embeddings.nrows() {
-                panic!(
-                    "Token ID {} out of bounds for vocab size {}",
-                    token_id,
-                    self.token_embeddings.nrows()
-                );
+            if i >= grads.nrows() {
+                break;
             }
             let grad_row = grads.row(i);
 
-            // Accumulate token embedding gradients efficiently (no temp variable)
-            {
-                let mut token_row = token_grads.row_mut(token_id);
-                token_row += &grad_row;
+            if token_id < self.token_embeddings.nrows() {
+                token_grads.row_mut(token_id).scaled_add(1.0, &grad_row);
             }
 
-            // Accumulate positional embedding gradients efficiently (no temp variable)
-            {
-                let mut pos_row = positional_grads.row_mut(i);
-                pos_row += &grad_row;
+            if i < self.positional_embeddings.nrows() {
+                positional_grads.row_mut(i).scaled_add(1.0, &grad_row);
             }
         }
 
@@ -132,11 +121,15 @@ impl Layer for Embeddings {
         self.positional_optimizer
             .step(&mut self.positional_embeddings, &positional_grads, lr);
 
-        // Return gradient to propagate further back
         grads.to_owned()
     }
 
     fn parameters(&self) -> usize {
         self.token_embeddings.len() + self.positional_embeddings.len()
+    }
+
+    fn set_weight_decay(&mut self, weight_decay: f32) {
+        self.token_optimizer.set_weight_decay(weight_decay);
+        self.positional_optimizer.set_weight_decay(weight_decay);
     }
 }

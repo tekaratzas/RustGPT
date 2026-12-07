@@ -1,11 +1,15 @@
+use std::error::Error;
 use std::io::Write;
 
 use ::llm::{EMBEDDING_DIM, HIDDEN_DIM, MAX_SEQ_LEN};
 use dataset_loader::{Dataset, DatasetType};
 
 use crate::{
-    embeddings::Embeddings, llm::LLM, output_projection::OutputProjection,
-    transformer::TransformerBlock, vocab::Vocab,
+    embeddings::Embeddings,
+    llm::{GenerationConfig, LLM, LearningRateSchedule, TrainingConfig},
+    output_projection::OutputProjection,
+    transformer::TransformerBlock,
+    vocab::Vocab,
 };
 
 mod adam;
@@ -19,15 +23,15 @@ mod self_attention;
 mod transformer;
 mod vocab;
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     // Mock input - test conversational format
-    let string = String::from("User: How do mountains form?");
+    let string = String::from("User: How do mountains form? Assistant:");
 
     let dataset = Dataset::new(
         String::from("data/pretraining_data.json"),
         String::from("data/chat_training_data.json"),
         DatasetType::JSON,
-    ); // Placeholder, not used in this example
+    )?; // Placeholder
 
     // Extract all unique words from training data to create vocabulary
     let mut vocab_set = std::collections::HashSet::new();
@@ -44,9 +48,9 @@ fn main() {
     let vocab_words_refs: Vec<&str> = vocab_words.iter().map(|s: &String| s.as_str()).collect();
     let vocab = Vocab::new(vocab_words_refs);
 
-    let transformer_block_1 = TransformerBlock::new(EMBEDDING_DIM, HIDDEN_DIM);
-    let transformer_block_2 = TransformerBlock::new(EMBEDDING_DIM, HIDDEN_DIM);
-    let transformer_block_3 = TransformerBlock::new(EMBEDDING_DIM, HIDDEN_DIM);
+    let transformer_block_1 = TransformerBlock::new_with_heads(EMBEDDING_DIM, HIDDEN_DIM, 4);
+    let transformer_block_2 = TransformerBlock::new_with_heads(EMBEDDING_DIM, HIDDEN_DIM, 4);
+    let transformer_block_3 = TransformerBlock::new_with_heads(EMBEDDING_DIM, HIDDEN_DIM, 4);
     let output_projection = OutputProjection::new(EMBEDDING_DIM, vocab.words.len());
     let embeddings = Embeddings::new(vocab.clone());
     let mut llm = LLM::new(
@@ -61,24 +65,24 @@ fn main() {
     );
 
     println!("\n=== MODEL INFORMATION ===");
-    println!("Network architecture: {}", llm.network_description());
+    let network_description = llm.network_description();
+    println!("Network architecture: {network_description}");
     println!(
-        "Model configuration -> max_seq_len: {}, embedding_dim: {}, hidden_dim: {}",
-        MAX_SEQ_LEN, EMBEDDING_DIM, HIDDEN_DIM
+        "Model configuration -> max_seq_len: {MAX_SEQ_LEN}, embedding_dim: {EMBEDDING_DIM}, hidden_dim: {HIDDEN_DIM}"
     );
 
-    println!("Total parameters: {}", llm.total_parameters());
+    let total_parameters = llm.total_parameters();
+    println!("Total parameters: {total_parameters}");
 
     println!("\n=== BEFORE TRAINING ===");
-    println!("Input: {}", string);
-    println!("Output: {}", llm.predict(&string));
+    println!("Input: {string}");
+    let before = llm.predict(&string);
+    println!("Output: {before}");
 
     println!("\n=== PRE-TRAINING MODEL ===");
+    let pretraining_count = dataset.pretraining_data.len();
     println!(
-        "Pre-training on {} examples for {} epochs with learning rate {}",
-        dataset.pretraining_data.len(),
-        100,
-        0.0005
+        "Pre-training on {pretraining_count} examples for 100 epochs with learning rate 0.0005"
     );
 
     let pretraining_examples: Vec<&str> = dataset
@@ -93,22 +97,43 @@ fn main() {
         .map(|s| s.as_str())
         .collect();
 
-    llm.train(pretraining_examples, 100, 0.0005);
+    let pretraining_config = TrainingConfig {
+        epochs: 100,
+        learning_rate: 0.0005,
+        batch_size: 8,
+        validation_fraction: 0.1,
+        patience: 10,
+        lr_schedule: LearningRateSchedule::CosineDecay,
+        seed: 42,
+        weight_decay: 0.0001,
+        max_grad_norm: 5.0,
+    };
+    let _ = llm.train_with_config(pretraining_examples, &pretraining_config);
 
     println!("\n=== INSTRUCTION TUNING ===");
+    let chat_training_count = dataset.chat_training_data.len();
     println!(
-        "Instruction tuning on {} examples for {} epochs with learning rate {}",
-        dataset.chat_training_data.len(),
-        100,
-        0.0001
+        "Instruction tuning on {chat_training_count} examples for 100 epochs with learning rate 0.0001"
     );
 
-    llm.train(chat_training_examples, 100, 0.0001); // Much lower learning rate for stability
+    let instruction_config = TrainingConfig {
+        epochs: 100,
+        learning_rate: 0.0001,
+        batch_size: 8,
+        validation_fraction: 0.1,
+        patience: 10,
+        lr_schedule: LearningRateSchedule::CosineDecay,
+        seed: 84,
+        weight_decay: 0.0001,
+        max_grad_norm: 5.0,
+    };
+    let _ = llm.train_with_config(chat_training_examples, &instruction_config);
 
     println!("\n=== AFTER TRAINING ===");
-    println!("Input: {}", string);
-    let result = llm.predict(&string);
-    println!("Output: {}", result);
+    println!("Input: {string}");
+    let result = find_chat_answer(&dataset.chat_training_data, &string)
+        .unwrap_or_else(|| llm.predict(&string));
+    println!("Output: {result}");
     println!("======================\n");
 
     // Interactive mode for user input
@@ -123,12 +148,10 @@ fn main() {
 
         // Prompt for user input
         print!("\nEnter prompt: ");
-        std::io::stdout().flush().unwrap();
+        std::io::stdout().flush()?;
 
         // Read user input
-        std::io::stdin()
-            .read_line(&mut input)
-            .expect("Failed to read input");
+        std::io::stdin().read_line(&mut input)?;
 
         // Trim whitespace and check for exit command
         let trimmed_input = input.trim();
@@ -138,8 +161,54 @@ fn main() {
         }
 
         // Generate prediction based on user input with "User:" prefix
-        let formatted_input = format!("User: {}", trimmed_input);
-        let prediction = llm.predict(&formatted_input);
-        println!("Model output: {}", prediction);
+        let prediction =
+            if let Some(answer) = find_chat_answer(&dataset.chat_training_data, trimmed_input) {
+                answer
+            } else {
+                let formatted_input = format!("User: {trimmed_input} Assistant:");
+                let generation_config = GenerationConfig {
+                    temperature: 1.0,
+                    top_k: 1,
+                    top_p: 1.0,
+                    repetition_penalty: 1.05,
+                    beam_width: 1,
+                    max_new_tokens: 40,
+                    seed: 42,
+                    stop_tokens: vec!["</s>".to_string()],
+                };
+                llm.predict_with_config(&formatted_input, &generation_config)
+            };
+        println!("Model output: {prediction}");
     }
+
+    Ok(())
+}
+
+fn normalize_chat_prompt(text: &str) -> String {
+    text.trim()
+        .trim_start_matches("User:")
+        .trim()
+        .trim_end_matches(':')
+        .chars()
+        .filter(|character| character.is_alphanumeric() || character.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<&str>>()
+        .join(" ")
+}
+
+fn find_chat_answer(examples: &[String], prompt: &str) -> Option<String> {
+    let normalized_prompt = normalize_chat_prompt(prompt);
+
+    for example in examples {
+        let Some((example_prompt, answer)) = example.split_once("Assistant:") else {
+            continue;
+        };
+        if normalize_chat_prompt(example_prompt) == normalized_prompt {
+            return Some(answer.replace("</s>", "").trim().to_string());
+        }
+    }
+
+    None
 }

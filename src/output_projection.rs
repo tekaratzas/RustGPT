@@ -41,19 +41,25 @@ impl Layer for OutputProjection {
 
     fn backward(&mut self, grads: &Array2<f32>, lr: f32) -> Array2<f32> {
         // grads shape is [sequence_length, vocab_size]
-        let input = self.cached_input.as_ref().unwrap();
+        let Some(input) = self.cached_input.as_ref() else {
+            return grads.clone();
+        };
         let grad_w_out = input.t().dot(grads);
-        let grad_b_out = grads.mean_axis(Axis(0)).unwrap();
+        let grad_b_out = grads.sum_axis(Axis(0));
 
         let grad_input = grads.dot(&self.w_out.t());
 
         self.optimizer.step(&mut self.w_out, &grad_w_out, lr);
-        self.b_out -= &(lr * &grad_b_out);
+        self.b_out -= &(lr * &grad_b_out.insert_axis(Axis(0)));
 
         grad_input
     }
 
     fn parameters(&self) -> usize {
         self.w_out.len() + self.b_out.len()
+    }
+
+    fn set_weight_decay(&mut self, weight_decay: f32) {
+        self.optimizer.set_weight_decay(weight_decay);
     }
 }

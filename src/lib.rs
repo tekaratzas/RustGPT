@@ -9,9 +9,11 @@ pub mod self_attention;
 pub mod transformer;
 pub mod vocab;
 // Re-export key structs for easier access
-pub use dataset_loader::{Dataset, DatasetType};
+pub use dataset_loader::{Dataset, DatasetType, split_texts};
 pub use embeddings::Embeddings;
-pub use llm::{LLM, Layer};
+pub use llm::{
+    GenerationConfig, LLM, Layer, LearningRateSchedule, TrainingConfig, TrainingMetrics,
+};
 pub use vocab::Vocab;
 
 // Constants

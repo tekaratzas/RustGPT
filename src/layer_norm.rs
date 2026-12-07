@@ -31,14 +31,20 @@ impl LayerNorm {
     }
 
     pub fn normalize(&mut self, input: &Array2<f32>) -> Array2<f32> {
-        let mean = input.mean_axis(Axis(1)).unwrap().insert_axis(Axis(1)); // Mean per token
-        let std = input.std_axis(Axis(1), 0.0).insert_axis(Axis(1)); // Std per token
-
-        // Cache values for backward pass
+        if input.ncols() == 0 || input.nrows() == 0 {
+            self.cached_input = Some(input.clone());
+            self.cached_mean = Some(Array2::zeros(input.dim()));
+            self.cached_std = Some(Array2::zeros(input.dim()));
+            return input.clone();
+        }
+        let mean = input
+            .mean_axis(Axis(1))
+            .unwrap_or_else(|| ndarray::Array1::zeros(input.nrows()))
+            .insert_axis(Axis(1));
+        let std = input.std_axis(Axis(1), 0.0).insert_axis(Axis(1));
         self.cached_input = Some(input.clone());
         self.cached_mean = Some(mean.clone());
         self.cached_std = Some(std.clone());
-
         let normalized = (input - &mean) / (&std + self.epsilon);
         &self.gamma * &normalized + &self.beta
     }
@@ -54,9 +60,13 @@ impl Layer for LayerNorm {
     }
 
     fn backward(&mut self, grads: &Array2<f32>, lr: f32) -> Array2<f32> {
-        let input = self.cached_input.as_ref().unwrap();
-        let mean = self.cached_mean.as_ref().unwrap();
-        let std = self.cached_std.as_ref().unwrap();
+        let (Some(input), Some(mean), Some(std)) = (
+            self.cached_input.as_ref(),
+            self.cached_mean.as_ref(),
+            self.cached_std.as_ref(),
+        ) else {
+            return grads.clone();
+        };
 
         let normalized = (input - mean) / (std + self.epsilon);
         let n_features = input.shape()[1] as f32; // Number of features per token
@@ -95,5 +105,10 @@ impl Layer for LayerNorm {
 
     fn parameters(&self) -> usize {
         self.gamma.len() + self.beta.len()
+    }
+
+    fn set_weight_decay(&mut self, weight_decay: f32) {
+        self.optimizer_gamma.set_weight_decay(weight_decay);
+        self.optimizer_beta.set_weight_decay(weight_decay);
     }
 }
