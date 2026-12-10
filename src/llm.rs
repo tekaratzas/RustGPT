@@ -437,10 +437,10 @@ impl LLM {
                     current_word.push(c);
                 }
             }
-            if !current_word.is_empty() {
-                if let Some(token_id) = self.vocab.encode(&current_word) {
-                    tokens.push(token_id);
-                }
+            if !current_word.is_empty()
+                && let Some(token_id) = self.vocab.encode(&current_word)
+            {
+                tokens.push(token_id);
             }
         }
         tokens
@@ -724,12 +724,11 @@ impl LLM {
                             .map(|(_, score, _)| *score)
                             .fold(f32::INFINITY, f32::min);
                         let candidate_score = candidate.1;
-                        if candidate_score < min_score {
-                            if let Some(pos) =
+                        if candidate_score < min_score
+                            && let Some(pos) =
                                 acc.iter().position(|(_, score, _)| *score == min_score)
-                            {
-                                acc[pos] = candidate;
-                            }
+                        {
+                            acc[pos] = candidate;
                         }
                     }
                     acc

@@ -1,5 +1,3 @@
-use std::f32;
-
 use ndarray::{Array2, Axis, concatenate, s};
 use rand_distr::{Distribution, Normal};
 
