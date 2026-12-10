@@ -1,7 +1,9 @@
-use std::error::Error;
-use std::io::{BufRead, Write};
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    error::Error,
+    io::{BufRead, Write},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use ::llm::{EMBEDDING_DIM, HIDDEN_DIM, MAX_SEQ_LEN};
 use crossterm::{
@@ -535,8 +537,9 @@ fn select_training_data_choice() -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io::Cursor;
+
+    use super::*;
 
     #[test]
     fn interactive_chat_continues_until_exit() {

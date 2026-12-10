@@ -1,6 +1,4 @@
-use std::error::Error;
-use std::fmt;
-use std::fs;
+use std::{error::Error, fmt, fs};
 
 use csv::ReaderBuilder;
 
@@ -103,8 +101,7 @@ pub fn split_texts(
     test_fraction: f32,
     seed: u64,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    use rand::SeedableRng;
-    use rand::seq::SliceRandom;
+    use rand::{SeedableRng, seq::SliceRandom};
 
     let mut shuffled = texts.to_vec();
     shuffled.shuffle(&mut rand::rngs::StdRng::seed_from_u64(seed));
