@@ -134,7 +134,7 @@ The executable opens a Ratatui startup screen before training or chat:
 
 - Application architecture and configuration information
 - `Pretrain / instruction-tune a new model` radio option
-- A list of saved split-JSON and legacy JSON models
+- A list of saved JSON and binary models
 - Arrow keys or `j/k` to navigate
 - `Enter` to confirm
 - `Esc` or `Ctrl+C` to exit from either startup screen
@@ -151,7 +151,7 @@ Keyboard and CLI Commands
 ↑/↓, j/k: Navigate  |  Enter: Select
 Esc/Ctrl+C: Exit  |  q: Default choice
 cargo run
-cargo run -- --pre-train <data-path>
+cargo run -- --pre-train <data-path> [--save-format <json|bin>]
 cargo run -- --load <checkpoint-path>
 cargo run -- --serve-api <port> --load <checkpoint-path>
 ```
@@ -168,6 +168,16 @@ Run pre-training directly on a dataset directory containing
 cargo run -- --pre-train data/training-data/data_1
 ```
 
+To save a binary checkpoint instead of JSON:
+
+```bash
+cargo run -- --pre-train data/training-data/data_1 --save-format bin
+```
+
+`--save-format json` is the default for the CLI. When training through the
+startup screen, a third screen asks you to pick JSON or Binary before training. Binary output is serialized model data, not a standalone
+executable.
+
 ## Model Checkpoints
 
 Training saves a directory in `models/` named after the training folder. For
@@ -183,7 +193,12 @@ models/model_data_1/
 └── chat_training_data.json
 ```
 
-All checkpoint weights and configuration are stored as pretty-printed JSON for easy inspection. If the destination already exists, training stops without overwriting it. Choose a saved model from the startup screen to load it.
+With `--save-format bin`, the same directory contains only `model.bin`, which
+includes the weights, configuration, and chat examples. Load the directory (or
+its `model.bin` file) with `--load`; both work with `--serve-api` as well. The
+binary checkpoint payload is limited to 1 GiB.
+
+JSON checkpoint weights and configuration are stored as pretty-printed JSON for easy inspection. Both formats use the same directory name, so if the destination already exists, training stops without overwriting it. Choose a saved model from the startup screen to load it.
 New checkpoints also include a snapshot of the chat examples used for
 training, so exact-match answers work after loading and through the HTTP API.
 For existing named checkpoints without a snapshot, the application assumes the

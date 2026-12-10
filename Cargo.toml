@@ -17,6 +17,7 @@ csv = "1.3"
 tiny_http = "0.12"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 getrandom = "0.4"
+bincode = "1.3.3"
 [dev-dependencies]
 # Add any test-specific dependencies here if needed
 

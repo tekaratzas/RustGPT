@@ -1,6 +1,13 @@
+//! Ratatui screens for choosing how RustGPT starts and how a new model is saved.
+//!
+//! The startup screen shows model information and offers training or loading a
+//! saved checkpoint. The training-data screen chooses a folder containing raw
+//! pre-training text and instruction/chat examples. The save-format screen
+//! chooses readable multi-file JSON or compact binary output. Esc/Ctrl+C
+//! cancels a screen, while `q` selects its documented default.
+
 use std::path::{Path, PathBuf};
 
-use ::llm::{EMBEDDING_DIM, HIDDEN_DIM, MAX_SEQ_LEN};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
     execute,
@@ -14,15 +21,22 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
 
+use crate::{EMBEDDING_DIM, HIDDEN_DIM, MAX_SEQ_LEN};
+
+/// The user's selection from the first screen of the startup TUI.
 pub enum StartupChoice {
+    /// Continue to training-data and checkpoint-format selection.
     Pretrain,
+    /// Load this previously saved model checkpoint.
     LoadModel(PathBuf),
 }
 
+/// Returns checkpoint paths discovered in the standard models directory.
 fn available_model_paths() -> Vec<PathBuf> {
     model_paths_in(Path::new("models"))
 }
 
+/// Finds named and legacy checkpoints in a directory and orders them for display.
 fn model_paths_in(directory: &Path) -> Vec<PathBuf> {
     let mut models = std::fs::read_dir(directory)
         .into_iter()
@@ -62,6 +76,7 @@ fn model_paths_in(directory: &Path) -> Vec<PathBuf> {
     models.into_iter().map(|(_, _, path)| path).collect()
 }
 
+/// Lists datasets containing both raw-text and chat-training JSON files.
 fn available_training_data_paths() -> Vec<PathBuf> {
     let mut folders = std::fs::read_dir("data/training-data")
         .into_iter()
@@ -87,12 +102,18 @@ fn available_training_data_paths() -> Vec<PathBuf> {
     folders.into_iter().map(|(_, path)| path).collect()
 }
 
+/// Identifies keys that cancel the current TUI screen.
 fn is_exit_key(key: KeyEvent) -> bool {
     key.code == KeyCode::Esc
         || (key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c' | 'C')))
 }
 
+/// Displays the startup screen and returns whether to train or load a checkpoint.
+///
+/// This first screen presents model settings and command-line examples. Choosing
+/// pre-training leads to the dataset picker and then the format picker; choosing
+/// a saved model skips training and opens chat after it is loaded.
 pub fn select_startup_choice() -> std::io::Result<Option<StartupChoice>> {
     let models = available_model_paths();
     let mut list_state = ListState::default();
@@ -117,7 +138,7 @@ pub fn select_startup_choice() -> std::io::Result<Option<StartupChoice>> {
                 .split(area);
 
             let info = format!(
-                "RustGPT - Transformer Language Model from Scratch\n\nArchitecture: Embeddings + 3 Transformer blocks + Output Projection\nAttention: 4 heads  |  Embedding: {EMBEDDING_DIM}  |  Hidden: {HIDDEN_DIM}  |  Context: {MAX_SEQ_LEN}\nTraining: Adam  |  Pre-training + Instruction tuning  |  JSON checkpoints"
+                "RustGPT - Transformer Language Model from Scratch\n\nArchitecture: Embeddings + 3 Transformer blocks + Output Projection\nAttention: 4 heads  |  Embedding: {EMBEDDING_DIM}  |  Hidden: {HIDDEN_DIM}  |  Context: {MAX_SEQ_LEN}\nTraining: Adam  |  Pre-training + Instruction tuning  |  JSON / binary checkpoints"
             );
             let info_block = Paragraph::new(info)
                 .block(
@@ -153,7 +174,7 @@ pub fn select_startup_choice() -> std::io::Result<Option<StartupChoice>> {
             frame.render_stateful_widget(list, chunks[1], &mut list_state);
 
             let commands = Paragraph::new(
-                "↑/↓, j/k: Navigate  |  Enter: Select\nEsc/Ctrl+C: Exit  |  q: Default choice\ncargo run\ncargo run -- --pre-train <data-path>\ncargo run -- --load <checkpoint-path>\ncargo run -- --serve-api <port> --load <checkpoint-path>",
+                "↑/↓, j/k: Navigate  |  Enter: Select\nEsc/Ctrl+C: Exit  |  q: Default choice\ncargo run\ncargo run -- --pre-train <data-path> [--save-format <json|bin>]\ncargo run -- --load <checkpoint-path>\ncargo run -- --serve-api <port> --load <checkpoint-path>",
             )
             .block(
                 Block::default()
@@ -201,6 +222,11 @@ pub fn select_startup_choice() -> std::io::Result<Option<StartupChoice>> {
     Ok(choice)
 }
 
+/// Displays available datasets and returns the selected training-data folder.
+///
+/// Each dataset is expected to contain `pretraining_data.json` for learning
+/// general next-token patterns and `chat_training_data.json` for instruction
+/// tuning. `None` means the user cancelled rather than selecting a folder.
 pub fn select_training_data_choice() -> std::io::Result<Option<PathBuf>> {
     let folders = available_training_data_paths();
     if folders.is_empty() {
@@ -292,10 +318,118 @@ pub fn select_training_data_choice() -> std::io::Result<Option<PathBuf>> {
     Ok(selected_path)
 }
 
+/// The on-disk representation used for a newly trained checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveFormat {
+    /// Store the model across readable JSON files and chat examples separately.
+    Json,
+    /// Store the model and chat examples together in one compact binary file.
+    Bin,
+}
+
+/// The display labels and corresponding save formats shown by the format picker.
+const SAVE_FORMAT_OPTIONS: [(SaveFormat, &str); 2] = [
+    (
+        SaveFormat::Json,
+        "JSON  - multiple human-readable files (default)",
+    ),
+    (SaveFormat::Bin, "Binary - single compact model.bin file"),
+];
+
+/// Displays the checkpoint-format screen and returns JSON or binary selection.
+///
+/// JSON is the default because its files are easier for beginners to inspect;
+/// binary is a compact alternative. The picker only appears when starting a
+/// new training run, before the model is trained and saved.
+pub fn select_save_format_choice() -> std::io::Result<Option<SaveFormat>> {
+    let mut list_state = ListState::default();
+    list_state.select(Some(0));
+
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let choice = loop {
+        terminal.draw(|frame| {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(6),
+                    Constraint::Min(6),
+                    Constraint::Length(3),
+                ])
+                .split(frame.area());
+
+            let info = Paragraph::new(
+                "Checkpoint Format Selection\n\nChoose how the trained model is saved to models/model_<training-folder>.\nBoth formats can be loaded later from the startup screen.",
+            )
+            .block(Block::default().title(" Save Format ").borders(Borders::ALL));
+            frame.render_widget(info, chunks[0]);
+
+            let items = SAVE_FORMAT_OPTIONS
+                .iter()
+                .map(|(_, label)| ListItem::new(format!("○  {label}")))
+                .collect::<Vec<ListItem>>();
+            let list = List::new(items)
+                .block(Block::default().title(" Select Format ").borders(Borders::ALL))
+                .highlight_style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+                .highlight_symbol("● ");
+            frame.render_stateful_widget(list, chunks[1], &mut list_state);
+
+            let footer = Paragraph::new(
+                "↑/↓ or j/k: Move  |  Enter: Start training  |  q: JSON  |  Esc: Exit",
+            )
+            .block(Block::default().title(" Controls ").borders(Borders::ALL))
+            .style(Style::default().fg(Color::Yellow));
+            frame.render_widget(footer, chunks[2]);
+        })?;
+
+        if event::poll(std::time::Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+        {
+            if is_exit_key(key) {
+                break None;
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    list_state.select(Some(selected.saturating_sub(1)));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    list_state.select(Some((selected + 1).min(SAVE_FORMAT_OPTIONS.len() - 1)));
+                }
+                KeyCode::Enter => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    break Some(SAVE_FORMAT_OPTIONS[selected].0);
+                }
+                KeyCode::Char('q') => break Some(SaveFormat::Json),
+                _ => {}
+            }
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    Ok(choice)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Verifies JSON is first and therefore the default format choice.
+    #[test]
+    fn save_format_options_default_to_json() {
+        assert_eq!(SAVE_FORMAT_OPTIONS[0].0, SaveFormat::Json);
+        assert_eq!(SAVE_FORMAT_OPTIONS[1].0, SaveFormat::Bin);
+    }
+
+    /// Verifies Escape and Ctrl+C cancel while plain `c` does not.
     #[test]
     fn startup_exit_keys_include_escape_and_ctrl_c() {
         assert!(is_exit_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
@@ -309,6 +443,7 @@ mod tests {
         )));
     }
 
+    /// Verifies named model folders and legacy timestamped checkpoints are listed.
     #[test]
     fn model_selection_lists_named_and_legacy_checkpoints() {
         let base = std::env::temp_dir().join(format!(

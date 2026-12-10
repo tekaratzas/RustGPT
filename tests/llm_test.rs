@@ -249,3 +249,37 @@ fn test_llm_checkpoint_round_trip() {
 
     let _ = std::fs::remove_dir_all(path);
 }
+
+#[test]
+fn test_binary_checkpoint_round_trip_and_corruption() {
+    let mut llm = LLM::default();
+    let path = std::env::temp_dir().join(format!(
+        "rustgpt_binary_checkpoint_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let file = path.join("model.bin");
+    let examples = vec!["User: hello Assistant: hi </s>".to_string()];
+    llm.save_binary_checkpoint(&file, &examples).unwrap();
+    let (mut loaded, loaded_examples) = LLM::load_checkpoint_with_chat_examples(&path).unwrap();
+    assert_eq!(loaded_examples, Some(examples));
+    assert_eq!(loaded.vocab.words, llm.vocab.words);
+    assert_eq!(loaded.total_parameters(), llm.total_parameters());
+    assert_eq!(
+        serde_json::to_value(loaded.export_checkpoint().unwrap()).unwrap(),
+        serde_json::to_value(llm.export_checkpoint().unwrap()).unwrap()
+    );
+    assert_eq!(loaded.predict("hello"), llm.predict("hello"));
+    assert!(LLM::load_checkpoint(&file).is_ok());
+    assert!(llm.save_binary_checkpoint(&file, &[]).is_err());
+
+    std::fs::write(&file, b"not a checkpoint").unwrap();
+    assert!(LLM::load_checkpoint(&path).is_err());
+    std::fs::write(&file, b"RUSTGPT\x01").unwrap();
+    assert!(LLM::load_checkpoint(&path).is_err());
+    std::fs::remove_dir_all(path).unwrap();
+}
