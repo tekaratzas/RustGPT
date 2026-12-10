@@ -781,10 +781,11 @@ impl LLM {
     pub fn save_checkpoint(&self, path: &std::path::Path) -> Result<(), String> {
         let checkpoint = self.export_checkpoint()?;
 
-        let is_json_file = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+        let is_json_file = !path.is_dir()
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
 
         if is_json_file {
             if let Some(parent) = path.parent() {

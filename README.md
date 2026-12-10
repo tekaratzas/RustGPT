@@ -134,48 +134,96 @@ The executable opens a Ratatui startup screen before training or chat:
 
 - Application architecture and configuration information
 - `Pretrain / instruction-tune a new model` radio option
-- A descending list of saved split-JSON and legacy JSON models
+- A list of saved split-JSON and legacy JSON models
 - Arrow keys or `j/k` to navigate
 - `Enter` to confirm
-- `Esc` or `q` to choose pretraining
+- `Esc` or `Ctrl+C` to exit from either startup screen
+- `q` to choose the default action (pretraining or the newest dataset)
+- The startup screen lists available keyboard controls and CLI commands
 
 ```text
 RustGPT / Application Information
 Available Options
 ● ○ Pretrain / instruction-tune a new model
-○ Load model: llm_model_<timestamp>
+○ Load model: model_data_1
+
+Keyboard and CLI Commands
+↑/↓, j/k: Navigate  |  Enter: Select
+Esc/Ctrl+C: Exit  |  q: Default choice
+cargo run
+cargo run -- --pre-train <data-path>
+cargo run -- --load <checkpoint-path>
+cargo run -- --serve-api <port> --load <checkpoint-path>
 ```
 
 Selecting a saved model loads it and enters interactive chat without running training.
+For prompts matching a saved chat-training example, chat returns that example's
+answer. Other prompts use model generation, which can still produce inaccurate
+or incoherent answers, especially with small training datasets.
+
+Run pre-training directly on a dataset directory containing
+`pretraining_data.json` and `chat_training_data.json`:
+
+```bash
+cargo run -- --pre-train data/training-data/data_1
+```
 
 ## Model Checkpoints
 
-Training creates a timestamped directory in `models/`:
+Training saves a directory in `models/` named after the training folder. For
+example, training with `data/training-data/data_1` creates:
 
 ```text
-models/llm_model_<unix-milliseconds>/
+models/model_data_1/
 ├── manifest.json
 ├── vocabulary.json
 ├── embeddings.json
 ├── transformers.json
-└── output_projection.json
+├── output_projection.json
+└── chat_training_data.json
 ```
 
-All checkpoint weights and configuration are stored as pretty-printed JSON for easy inspection.
-
-Reload the newest saved model:
-
-```bash
-cargo run -- --load-latest
-```
+All checkpoint weights and configuration are stored as pretty-printed JSON for easy inspection. If the destination already exists, training stops without overwriting it. Choose a saved model from the startup screen to load it.
+New checkpoints also include a snapshot of the chat examples used for
+training, so exact-match answers work after loading and through the HTTP API.
+For existing named checkpoints without a snapshot, the application assumes the
+matching folder under `data/training-data/` (for example, `model_data_1` uses
+`data_1`) and prints a notice. Older checkpoints without matching examples use
+model generation only and print a warning.
 
 Reload a specific checkpoint:
 
 ```bash
-cargo run -- --load models/llm_model_<unix-milliseconds>
+cargo run -- --load models/model_data_1
 ```
 
-Loading supports both new checkpoint directories and older single `.json` files.
+Loading supports both named and older timestamped checkpoint directories, as
+well as older single `.json` files.
+
+## HTTP API
+
+Start a local generation API using a saved checkpoint:
+
+```bash
+cargo run -- --serve-api 8000 --load models/model_data_1
+```
+
+The server listens on `127.0.0.1`, prints a randomly generated JWT API key at
+startup, and accepts authenticated `POST /generate` requests. The key expires
+after 24 hours and is invalidated when the server process exits or restarts.
+Send it in the `Authorization: Bearer <api-key>` header with a JSON object
+containing a `prompt` string:
+
+```bash
+curl -X POST http://127.0.0.1:8000/generate \
+  -H 'Authorization: Bearer <api-key>' \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"What do honeybees do?"}'
+```
+
+The response is JSON with a `response` string. Every request requires a valid
+Bearer API key. Requests with malformed JSON, an empty prompt, or a body larger
+than 1 MiB receive an error response.
 
 ## Training Details
 
