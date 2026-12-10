@@ -137,7 +137,8 @@ The executable opens a Ratatui startup screen before training or chat:
 - A list of saved JSON and binary models
 - Arrow keys or `j/k` to navigate
 - `Enter` to confirm
-- `Esc` or `Ctrl+C` to exit from either startup screen
+- After choosing a saved model, a screen asks whether to **Chat** or **Serve API**; choosing Serve API asks for a port (press `Enter` on an empty field for the default `5656`)
+- `Esc` or `Ctrl+C` to exit from any startup screen
 - `q` to choose the default action (pretraining or the newest dataset)
 - The startup screen lists available keyboard controls and CLI commands
 

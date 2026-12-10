@@ -1,6 +1,6 @@
 {
   "format_version": 2,
-  "vocab_size": 533,
+  "vocab_size": 444,
   "embedding_dim": 128,
   "hidden_dim": 256,
   "max_seq_len": 80,

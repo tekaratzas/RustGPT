@@ -26,8 +26,8 @@ use crate::{
     output_projection::OutputProjection,
     serve_api::serve_api,
     startup_ui::{
-        SaveFormat, StartupChoice, select_save_format_choice, select_startup_choice,
-        select_training_data_choice,
+        LoadAction, SaveFormat, StartupChoice, select_api_port, select_load_action,
+        select_save_format_choice, select_startup_choice, select_training_data_choice,
     },
     transformer::TransformerBlock,
     vocab::Vocab,
@@ -113,7 +113,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     (Some(path), None, None, format)
                 }
                 StartupChoice::LoadModel(checkpoint) => {
-                    (None, Some(checkpoint), None, SaveFormat::Json)
+                    let Some(action) = select_load_action()? else {
+                        return Ok(());
+                    };
+                    let port = match action {
+                        LoadAction::Chat => None,
+                        LoadAction::ServeApi => {
+                            let Some(port) = select_api_port()? else {
+                                return Ok(());
+                            };
+                            Some(port)
+                        }
+                    };
+                    (None, Some(checkpoint), port, SaveFormat::Json)
                 }
             }
         }

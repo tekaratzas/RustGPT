@@ -418,6 +418,200 @@ pub fn select_save_format_choice() -> std::io::Result<Option<SaveFormat>> {
     Ok(choice)
 }
 
+/// What to do with a model that was just loaded from a checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadAction {
+    /// Talk to the model in the terminal.
+    Chat,
+    /// Expose the model through the JWT-protected HTTP API.
+    ServeApi,
+}
+
+/// Port used by the API when the user leaves the port field empty.
+pub const DEFAULT_API_PORT: u16 = 5656;
+
+const LOAD_ACTION_OPTIONS: [(LoadAction, &str); 2] = [
+    (
+        LoadAction::Chat,
+        "Chat - talk to the model in this terminal (default)",
+    ),
+    (
+        LoadAction::ServeApi,
+        "Serve API - start the HTTP API with a JWT api-key",
+    ),
+];
+
+/// Turns the text typed on the port screen into a port number.
+///
+/// Empty input means "use the default"; otherwise the text must be 1-65535.
+pub fn parse_port_input(input: &str) -> Result<u16, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(DEFAULT_API_PORT);
+    }
+    match input.parse::<u16>() {
+        Ok(0) | Err(_) => Err("Port must be a number between 1 and 65535".to_string()),
+        Ok(port) => Ok(port),
+    }
+}
+
+/// Shows a screen asking whether the loaded model should chat or serve the API.
+///
+/// Returns `None` when the user cancels with Esc/Ctrl+C; `q` selects chat.
+pub fn select_load_action() -> std::io::Result<Option<LoadAction>> {
+    let mut list_state = ListState::default();
+    list_state.select(Some(0));
+
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+
+    let choice = loop {
+        terminal.draw(|frame| {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(6),
+                    Constraint::Min(6),
+                    Constraint::Length(3),
+                ])
+                .split(frame.area());
+
+            let info = Paragraph::new(
+                "Model Loaded Action\n\nChoose how to use the loaded model.\nServing the API prints a JWT api-key that every request must send.",
+            )
+            .block(Block::default().title(" Load Model ").borders(Borders::ALL));
+            frame.render_widget(info, chunks[0]);
+
+            let items = LOAD_ACTION_OPTIONS
+                .iter()
+                .map(|(_, label)| ListItem::new(format!("○  {label}")))
+                .collect::<Vec<ListItem>>();
+            let list = List::new(items)
+                .block(Block::default().title(" Select Action ").borders(Borders::ALL))
+                .highlight_style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+                .highlight_symbol("● ");
+            frame.render_stateful_widget(list, chunks[1], &mut list_state);
+
+            let footer = Paragraph::new(
+                "↑/↓ or j/k: Move  |  Enter: Select  |  q: Chat  |  Esc: Exit",
+            )
+            .block(Block::default().title(" Controls ").borders(Borders::ALL))
+            .style(Style::default().fg(Color::Yellow));
+            frame.render_widget(footer, chunks[2]);
+        })?;
+
+        if event::poll(std::time::Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+        {
+            if is_exit_key(key) {
+                break None;
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    list_state.select(Some(selected.saturating_sub(1)));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    list_state.select(Some((selected + 1).min(LOAD_ACTION_OPTIONS.len() - 1)));
+                }
+                KeyCode::Enter => {
+                    let selected = list_state.selected().unwrap_or(0);
+                    break Some(LOAD_ACTION_OPTIONS[selected].0);
+                }
+                KeyCode::Char('q') => break Some(LoadAction::Chat),
+                _ => {}
+            }
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    Ok(choice)
+}
+
+/// Shows a text-input screen for the API port.
+///
+/// Only digits are accepted; Enter with an empty field uses
+/// [`DEFAULT_API_PORT`]. Invalid ports show an error and keep the screen open.
+/// Returns `None` when the user cancels with Esc/Ctrl+C.
+pub fn select_api_port() -> std::io::Result<Option<u16>> {
+    let mut input = String::new();
+    let mut error: Option<String> = None;
+
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+
+    let port = loop {
+        terminal.draw(|frame| {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(5),
+                    Constraint::Length(3),
+                    Constraint::Length(3),
+                    Constraint::Min(0),
+                ])
+                .split(frame.area());
+
+            let info = Paragraph::new(format!(
+                "API Port\n\nType a port (1-65535) or press Enter to use the default {DEFAULT_API_PORT}."
+            ))
+            .block(Block::default().title(" Serve API ").borders(Borders::ALL));
+            frame.render_widget(info, chunks[0]);
+
+            let field = Paragraph::new(format!("{input}█"))
+                .block(Block::default().title(" Port ").borders(Borders::ALL))
+                .style(Style::default().fg(Color::Cyan));
+            frame.render_widget(field, chunks[1]);
+
+            let message = error
+                .clone()
+                .unwrap_or_else(|| "Enter: Start API  |  Backspace: Delete  |  Esc: Exit".to_string());
+            let color = if error.is_some() { Color::Red } else { Color::Yellow };
+            let footer = Paragraph::new(message)
+                .block(Block::default().title(" Controls ").borders(Borders::ALL))
+                .style(Style::default().fg(color));
+            frame.render_widget(footer, chunks[2]);
+        })?;
+
+        if event::poll(std::time::Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+        {
+            if is_exit_key(key) {
+                break None;
+            }
+            match key.code {
+                KeyCode::Char(c) if c.is_ascii_digit() && input.len() < 5 => {
+                    input.push(c);
+                    error = None;
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                    error = None;
+                }
+                KeyCode::Enter => match parse_port_input(&input) {
+                    Ok(port) => break Some(port),
+                    Err(message) => error = Some(message),
+                },
+                _ => {}
+            }
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    Ok(port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,6 +624,19 @@ mod tests {
     }
 
     /// Verifies Escape and Ctrl+C cancel while plain `c` does not.
+    #[test]
+    fn port_input_defaults_and_validates() {
+        assert_eq!(parse_port_input(""), Ok(5656));
+        assert_eq!(parse_port_input(" 8080 "), Ok(8080));
+        assert!(parse_port_input("0").is_err());
+        assert!(parse_port_input("70000").is_err());
+    }
+
+    #[test]
+    fn load_action_defaults_to_chat() {
+        assert_eq!(LOAD_ACTION_OPTIONS[0].0, LoadAction::Chat);
+    }
+
     #[test]
     fn startup_exit_keys_include_escape_and_ctrl_c() {
         assert!(is_exit_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
