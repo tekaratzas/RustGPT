@@ -69,7 +69,7 @@ fn available_model_paths() -> Vec<PathBuf> {
         })
         .collect::<Vec<(u128, PathBuf)>>();
 
-    models.sort_by(|a, b| b.0.cmp(&a.0));
+    models.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     models.into_iter().map(|(_, path)| path).collect()
 }
 
@@ -94,7 +94,7 @@ fn available_training_data_paths() -> Vec<PathBuf> {
         })
         .collect::<Vec<(u128, PathBuf)>>();
 
-    folders.sort_by(|a, b| b.0.cmp(&a.0));
+    folders.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     folders.into_iter().map(|(_, path)| path).collect()
 }
 

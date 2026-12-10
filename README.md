@@ -260,7 +260,6 @@ This implementation is designed to make the following concepts inspectable:
 - `rand` / `rand_distr` — random initialization and deterministic training support
 - `serde` / `serde_json` — JSON datasets
 - `csv` — optional CSV data loading
-- `bincode` — serialization dependency, reserved for future model persistence
 - `ratatui` / `crossterm` — terminal startup interface and keyboard navigation
 
 No deep-learning framework is required.
