@@ -33,3 +33,16 @@ fn test_self_attention_with_different_sequence_lengths() {
         assert_eq!(output.shape(), [seq_len, EMBEDDING_DIM]);
     }
 }
+
+#[test]
+fn test_multi_head_attention_backward() {
+    let mut attention = SelfAttention::new_with_heads(EMBEDDING_DIM, 4);
+    let input = Array2::ones((3, EMBEDDING_DIM));
+    let _output = attention.forward(&input);
+    let grads = Array2::ones((3, EMBEDDING_DIM));
+    let grad_input = attention.backward(&grads, 0.01);
+
+    assert_eq!(grad_input.shape(), input.shape());
+    assert_eq!(attention.num_heads, 4);
+    assert_eq!(attention.head_dim, EMBEDDING_DIM / 4);
+}

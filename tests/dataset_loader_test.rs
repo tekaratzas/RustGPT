@@ -5,10 +5,11 @@ use llm::{Dataset, DatasetType};
 #[test]
 fn test_dataset_new_json() {
     let dataset = Dataset::new(
-        "data/pretraining_data.json".to_string(),
-        "data/chat_training_data.json".to_string(),
+        "data/training-data/data_1/pretraining_data.json".to_string(),
+        "data/training-data/data_1/chat_training_data.json".to_string(),
         DatasetType::JSON,
-    );
+    )
+    .unwrap();
     assert!(
         !dataset.pretraining_data.is_empty(),
         "Pretraining data should not be empty"
@@ -40,7 +41,8 @@ fn test_dataset_new_csv() {
         pretraining_csv.to_string(),
         chat_csv.to_string(),
         DatasetType::CSV,
-    );
+    )
+    .unwrap();
     assert_eq!(
         dataset.pretraining_data[0],
         "The sun rises in the east and sets in the west </s>"

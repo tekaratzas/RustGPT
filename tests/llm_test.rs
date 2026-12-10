@@ -1,5 +1,5 @@
 use llm::{
-    EMBEDDING_DIM, Embeddings, HIDDEN_DIM, LLM, Layer, MAX_SEQ_LEN, Vocab,
+    EMBEDDING_DIM, Embeddings, GenerationConfig, HIDDEN_DIM, LLM, Layer, MAX_SEQ_LEN, Vocab,
     output_projection::OutputProjection, transformer::TransformerBlock,
 };
 use ndarray::Array2;
@@ -100,11 +100,10 @@ fn test_llm_predict() {
     assert!(!result.is_empty());
 
     // Build expected output
-    let mut expected_tokens = vec![0; input_tokens.len()]
+    let expected_tokens = vec![0; input_tokens.len()]
         .iter()
         .map(|x| vocab.decode[x].clone())
         .collect::<Vec<String>>();
-    expected_tokens.push("</s>".to_string());
     let expected_output = expected_tokens.join(" ");
 
     assert_eq!(result, expected_output);
@@ -159,7 +158,7 @@ fn test_llm_total_parameters() {
     // source)
     let expected_embeddings_parameters = vocab_size * EMBEDDING_DIM + MAX_SEQ_LEN * EMBEDDING_DIM;
     let expected_transformer_block_parameters = (2 * EMBEDDING_DIM) + // LayerNorm
-    (3 * EMBEDDING_DIM * EMBEDDING_DIM) + // SelfAttention
+    (4 * EMBEDDING_DIM * EMBEDDING_DIM) + // SelfAttention: Q, K, V, output projection
     (2 * EMBEDDING_DIM) + // LayerNorm
     (EMBEDDING_DIM * HIDDEN_DIM + HIDDEN_DIM + HIDDEN_DIM * EMBEDDING_DIM + EMBEDDING_DIM); // FeedForward
     let expected_output_projection_parameters = EMBEDDING_DIM * vocab_size + vocab_size;
@@ -169,4 +168,118 @@ fn test_llm_total_parameters() {
                 + expected_transformer_block_parameters
                 + expected_output_projection_parameters
     );
+}
+
+#[test]
+fn test_llm_generation_config_top_k() {
+    let vocab = Vocab::default();
+    let vocab_size = vocab.encode.len();
+    let mut llm = LLM::new(
+        vocab,
+        vec![Box::new(TestOutputProjectionLayer::new(5, 5, vocab_size))],
+    );
+
+    let config = GenerationConfig {
+        top_k: 1,
+        temperature: 1.0,
+        max_new_tokens: 3,
+        ..GenerationConfig::default()
+    };
+
+    let result = llm.predict_with_config("hello world", &config);
+    assert!(!result.is_empty());
+    assert!(result.split_whitespace().count() <= 3);
+}
+
+#[test]
+fn test_llm_generation_stop_and_batch() {
+    let vocab = Vocab::default();
+    let vocab_size = vocab.encode.len();
+    let mut llm = LLM::new(
+        vocab,
+        vec![Box::new(TestOutputProjectionLayer::new(5, 1, vocab_size))],
+    );
+
+    let config = GenerationConfig {
+        stop_tokens: vec!["world".to_string()],
+        max_new_tokens: 2,
+        ..GenerationConfig::default()
+    };
+
+    let results = llm.predict_batch(&["hello", "hello world"], &config);
+    assert_eq!(results.len(), 2);
+}
+
+#[test]
+fn test_llm_beam_search() {
+    let vocab = Vocab::default();
+    let vocab_size = vocab.encode.len();
+    let mut llm = LLM::new(
+        vocab,
+        vec![Box::new(TestOutputProjectionLayer::new(5, 5, vocab_size))],
+    );
+
+    let config = GenerationConfig {
+        beam_width: 3,
+        max_new_tokens: 3,
+        ..GenerationConfig::default()
+    };
+
+    let result = llm.predict_with_config("hello world", &config);
+    assert!(!result.is_empty());
+}
+
+#[test]
+fn test_llm_checkpoint_round_trip() {
+    let llm = LLM::default();
+    let path = std::env::temp_dir().join(format!("rustgpt_checkpoint_{}", std::process::id()));
+
+    llm.save_checkpoint(&path).expect("save checkpoint");
+    let loaded = LLM::load_checkpoint(&path).expect("load checkpoint");
+
+    assert_eq!(loaded.vocab.words, llm.vocab.words);
+    assert_eq!(loaded.network.len(), llm.network.len());
+    assert_eq!(loaded.total_parameters(), llm.total_parameters());
+
+    assert!(path.join("manifest.json").is_file());
+    assert!(path.join("vocabulary.json").is_file());
+    assert!(path.join("embeddings.json").is_file());
+    assert!(path.join("transformers.json").is_file());
+    assert!(path.join("output_projection.json").is_file());
+
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn test_binary_checkpoint_round_trip_and_corruption() {
+    let mut llm = LLM::default();
+    let path = std::env::temp_dir().join(format!(
+        "rustgpt_binary_checkpoint_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let file = path.join("model.bin");
+    let examples = vec!["User: hello Assistant: hi </s>".to_string()];
+    llm.save_binary_checkpoint(&file, &examples).unwrap();
+    let (mut loaded, loaded_examples) = LLM::load_checkpoint_with_chat_examples(&path).unwrap();
+    assert_eq!(loaded_examples, Some(examples));
+    assert_eq!(loaded.vocab.words, llm.vocab.words);
+    assert_eq!(loaded.total_parameters(), llm.total_parameters());
+    assert_eq!(
+        serde_json::to_value(loaded.export_checkpoint().unwrap()).unwrap(),
+        serde_json::to_value(llm.export_checkpoint().unwrap()).unwrap()
+    );
+    assert_eq!(loaded.predict("hello"), llm.predict("hello"));
+    assert!(LLM::load_checkpoint(&file).is_ok());
+    assert!(llm.save_binary_checkpoint(&file, &[]).is_err());
+
+    std::fs::write(&file, b"not a checkpoint").unwrap();
+    assert!(LLM::load_checkpoint(&path).is_err());
+    std::fs::write(&file, b"RUSTGPT\x01").unwrap();
+    assert!(LLM::load_checkpoint(&path).is_err());
+    std::fs::remove_dir_all(path).unwrap();
 }
